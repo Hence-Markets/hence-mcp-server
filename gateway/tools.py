@@ -10,6 +10,7 @@ Why so few tools: every tool's description is paid for in the caller's context o
 and a model picks better among four clear tools than among forty thin ones.
 """
 import base64
+import concurrent.futures
 import json
 import os
 import re
@@ -128,6 +129,67 @@ SEARCH_THESES = {
 }
 
 
+# ── a list row's price history ────────────────────────────────────────────────
+#
+# 2026-11-30 (Ivan): a list of theses said nothing about how any of them had done, where the same row on
+# Hence's own Discover shows a figure. Each row now carries THAT figure: the thesis's best view
+# (shape.best_history), the one Hence's row shows and opens on. It is one more read per row, so a page's
+# rows are read side by side and waited for a bounded time. A row whose read did not come back, or came
+# back as something that is not a best view, is marked NOT READ (`best_history_unread`): that is never
+# the same as "this thesis has no history", and the answer's note says so.
+# How long a LIST waits for its rows, and how long one row's read may run. They differ on purpose. Measured against
+# production on 2026-11-30: a best view Hence has already worked out answers in about a second, and one it has not
+# can take 35 seconds (up to twelve replays, each reading every holding's prices). A list must not wait for that,
+# so it waits HISTORY_WAIT_S and says "not read" for the rest. But a read that is dropped at 20 seconds never
+# finishes, the app never keeps the answer, and the row would say "not read" for ever. So the read itself is given
+# HISTORY_READ_S and left to finish behind the answer: its figure is kept, and the next list has it at once.
+HISTORY_WAIT_S = 4.0
+HISTORY_READ_S = 60
+HISTORY_KEPT_S = 600           # a closed-day replay: it changes once a day, and the app itself keeps it for 30 minutes
+HISTORY_NOTE = ('`best_history` is the figure the thesis shows on Hence Discover: the best of the baskets and periods its page '
+                'offers (`period_days`; `basket` null is its main basket). It is hypothetical price history before costs, not a '
+                'live track record: name the period when you state it. Null means the thesis has no complete history.')
+_history_pool = concurrent.futures.ThreadPoolExecutor(max_workers=12, thread_name_prefix='row-history')     # a page is at most 12 rows
+
+
+def _public_history(up, thesis_id, version):
+    """A public thesis's best view, read as a visitor reads it. Kept as the figure alone (see Upstream.get_json)."""
+    return up.get_json('%s/theses/%s/best-view' % (WORKSPACE, thesis_id), {'version': version}, ttl=HISTORY_KEPT_S, keep=shape.best_history,
+                       timeout=HISTORY_READ_S)
+
+
+def _row_histories(pairs, read):
+    """`pairs` is [(card, the app's row)]; `read(row, thesis_id, version)` answers the row's history (None: it has
+    none) and raises when it could not be read. Sets each card's `best_history`, and `best_history_unread` where
+    the read failed or did not come back in time. -> how many rows were not read."""
+    jobs = []
+    for card, row in pairs:
+        card['best_history'] = None
+        if row.get('research_pending') is True:
+            continue                                            # still being built: there is no basket to replay yet
+        tid, version = row.get('id'), row.get('current_version')
+        if not isinstance(tid, str) or not shape.UUID_RE.match(tid) or isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            card['best_history_unread'] = True                  # the row does not say which version to read: unread, never "none"
+            continue
+        jobs.append((card, _history_pool.submit(read, row, tid.lower(), version)))
+    if jobs:
+        concurrent.futures.wait([job for _, job in jobs], timeout=HISTORY_WAIT_S)
+    for card, job in jobs:
+        if job.done() and not job.cancelled() and job.exception() is None:
+            card['best_history'] = job.result()
+        else:
+            job.cancel()                                        # one that has not started yet is dropped; one in flight finishes and is kept for next time
+            card['best_history_unread'] = True
+    return sum(1 for card, _ in pairs if card.get('best_history_unread'))
+
+
+def _history_note(unread):
+    if not unread:
+        return HISTORY_NOTE
+    return HISTORY_NOTE + (' The price history of %d of these could not be read just now (`best_history_unread`): for those, a '
+                           'missing figure does not mean there is no history. Ask again shortly.' % unread)
+
+
 def search_theses(args, up):
     _unknown_keys(args, SEARCH_THESES)
     limit = _integer(args, 'limit', 1, 12, 6)
@@ -157,11 +219,14 @@ def search_theses(args, up):
     if not isinstance(items, list):
         raise ToolError('Hence gave an answer that could not be read. No theses were read.')
     base = config.public_base()
+    pairs = [(shape.thesis_card(r, base), r) for r in items if isinstance(r, dict)]
+    unread = _row_histories(pairs, lambda row, thesis_id, version: _public_history(up, thesis_id, version))
     out = {
-        'theses': [shape.thesis_card(r, base) for r in items if isinstance(r, dict)],
+        'theses': [card for card, _ in pairs],
         'total_matching': shape.num(data.get('total')),
         'next_cursor': None,
         'as_of': shape.text(data.get('as_of')),
+        'history_note': _history_note(unread),
         'note': shape.DISCLAIMER,
     }
     nxt = data.get('next_offset')
@@ -181,6 +246,9 @@ GET_THESIS = {
         'thesis_id': {'type': 'string', 'description': 'The `thesis_id` from search_theses or get_featured_theses.'},
         'period_days': {'type': 'integer', 'enum': [30, 90, 180, 365], 'default': 90,
                         'description': 'Window for the hypothetical price history.'},
+        'basket': {'type': 'string', 'enum': list(shape.HISTORY_BASKETS),
+                   'description': 'Which basket the price history is for. Left out: the main basket. '
+                                  'Pass a row\'s `best_history.basket` with its `period_days` to read that same view.'},
         'include_performance': {'type': 'boolean', 'default': True},
         'include_paper': {'type': 'boolean', 'default': False,
                           'description': 'Also list the paper basket: names Hence cannot trade, followed on paper. Often long.'},
@@ -197,6 +265,7 @@ def get_thesis(args, up):
         raise ToolError('`thesis_id` must be an id returned by search_theses or get_featured_theses.')
     thesis_id = thesis_id.lower()
     days = _choice(args, 'period_days', (30, 90, 180, 365), 90)
+    basket = _choice(args, 'basket', shape.HISTORY_BASKETS, None)
     want_perf = _boolean(args, 'include_performance', True)
     want_paper = _boolean(args, 'include_paper', False)
     want_related = _boolean(args, 'include_related', False)
@@ -217,8 +286,8 @@ def get_thesis(args, up):
     # the result must say the figures are missing rather than leave them out silently.
     if want_perf:
         try:
-            raw = up.get_json(path + '/performance', {'days': days, 'live': 1}, ttl=300)
-            perf = shape.performance(raw, days)
+            raw = up.get_json(path + '/performance', dict({'days': days, 'live': 1}, **({'basket': basket} if basket else {})), ttl=300)
+            perf = shape.performance(raw, days, basket)
             if perf is None:
                 raise Unavailable('Hence gave an answer that could not be read')
             out['performance'] = perf
@@ -598,8 +667,18 @@ def list_my_theses(args, up, account):
     if not isinstance(rows, list):
         raise appauth.Unavailable('Hence gave an answer that could not be read (theses)')
     base = config.public_base()
-    out = {'theses': [shape.my_thesis_card(r, base) for r in rows if isinstance(r, dict)], 'which': which,
-           'total': shape.num(data.get('total')), 'next_cursor': None, 'note': shape.DISCLAIMER}
+    pairs = [(shape.my_thesis_card(r, base), r) for r in rows if isinstance(r, dict)]
+
+    def history(row, thesis_id, version):
+        # A public thesis (the service calls it 'local') is read as anyone reads it, which costs the person's
+        # connection nothing. Anything else is theirs alone and is read under their connection.
+        if row.get('visibility') == 'local':
+            return _public_history(up, thesis_id, version)
+        return shape.best_history(_account_dict(account.get('/api/agents/v1/theses/%s/best-view' % thesis_id, {'version': version}), 'best view'))
+
+    unread = _row_histories(pairs, history)
+    out = {'theses': [card for card, _ in pairs], 'which': which,
+           'total': shape.num(data.get('total')), 'next_cursor': None, 'history_note': _history_note(unread), 'note': shape.DISCLAIMER}
     snapshot, nxt = data.get('snapshot'), data.get('next_offset')
     if isinstance(snapshot, str) and snapshot and isinstance(nxt, int) and not isinstance(nxt, bool):
         out['next_cursor'] = _cursor_pack(snapshot, nxt, {'which': which})
@@ -618,6 +697,8 @@ GET_MY_THESIS = {
     'properties': {
         'thesis_id': {'type': 'string', 'description': 'The thesis id, from list_my_theses.'},
         'period_days': {'type': 'integer', 'enum': [30, 90, 180, 365], 'default': 90},
+        'basket': {'type': 'string', 'enum': list(shape.HISTORY_BASKETS),
+                   'description': 'Which basket the price history is for. Left out: the main basket.'},
         'include_performance': {'type': 'boolean', 'default': True},
         'include_paper': {'type': 'boolean', 'default': False},
     },
@@ -630,6 +711,7 @@ def get_my_thesis(args, up, account):
     if not shape.UUID_RE.match(thesis_id):
         raise ToolError('`thesis_id` is not a thesis id. Use one from list_my_theses.')
     days = _choice(args, 'period_days', (30, 90, 180, 365), 90)
+    basket = _choice(args, 'basket', shape.HISTORY_BASKETS, None)
     want_perf = _boolean(args, 'include_performance', True)
     path = '/api/agents/v1/theses/' + thesis_id
     detail = _account_dict(account.get(path), 'thesis')
@@ -647,8 +729,19 @@ def get_my_thesis(args, up, account):
         # A second read. If it fails, or Hence says there is no history yet, the thesis is still
         # worth returning; the result says the figures are missing rather than leaving them out.
         try:
-            raw = _account_dict(account.get(path + '/performance', {'days': days}), 'price history')
-            perf = shape.performance(raw, days)
+            asked = dict({'days': days}, **({'basket': basket} if basket else {}))
+            try:
+                # `curve`: the line itself, which the card draws. Without it a person's OWN thesis showed three
+                # figures and no chart (2026-11-30), while a public one read as a visitor showed both.
+                raw = account.get(path + '/performance', dict(asked, curve=1))
+            except appauth.Refused as e:
+                if e.status != 400:
+                    raise
+                # A Hence app from before `curve` existed refuses the word, not the read: ask as before, and
+                # the figures are still read. No line is drawn then, and none is made up.
+                raw = account.get(path + '/performance', asked)
+            raw = _account_dict(raw, 'price history')
+            perf = shape.performance(raw, days, basket)
             if perf is None:
                 raise appauth.Unavailable('Hence gave an answer that could not be read')
             out['performance'] = perf
@@ -1072,7 +1165,7 @@ TOOLS = [
     _tool('search_theses', 'Search Hence theses',
           'Search the public investment theses on Hence. A thesis is a stated belief about the world turned into a '
           'researched basket of holdings (perps, spot tokens, outcome markets) with reasons, sources and checkpoints. '
-          'Returns cards with a link; call get_thesis for the full basket and its price history.',
+          'Returns cards with a link and each thesis\'s `best_history` (see `history_note`); call get_thesis for the full basket.',
           SEARCH_THESES, search_theses),
     _tool('get_thesis', 'Read a Hence thesis',
           'Read one public thesis in full: the claim, why now, what would prove it wrong, every holding with its '
@@ -1115,7 +1208,7 @@ ACCOUNT_TOOLS = [
           ACCOUNT, get_my_account, scope='account:read', unread='Your account was not read.'),
     _tool('list_my_theses', 'Your theses',
           'The theses of the person using this agent: the ones they wrote (private ones included), saved, follow, hold '
-          'on paper, or archived. Returns cards with a link; call get_my_thesis for one in full. If `unread_count` is '
+          'on paper, or archived. Returns cards with a link and each one\'s `best_history` (see `history_note`); call get_my_thesis for one in full. If `unread_count` is '
           'present the list is not complete: say so. Needs their Hence account connected.',
           LIST_MY_THESES, list_my_theses, scope='theses:read', unread='Your theses were not read.'),
     _tool('get_my_thesis', 'Read one of your theses',

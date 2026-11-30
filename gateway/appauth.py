@@ -42,7 +42,7 @@ INTROSPECT = '/api/agents/v1/introspect'
 ACCOUNT_PATHS = ('/api/agents/v1/whoami', '/api/agents/v1/theses', '/api/agents/v1/portfolio', '/api/agents/v1/research',
                  '/api/agents/v1/trades/proposals', '/api/agents/v1/trading')
 _ID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-ACCOUNT_PATTERNS = (re.compile(r'^/api/agents/v1/theses/%s(/performance)?$' % _ID), re.compile(r'^/api/agents/v1/research/%s$' % _ID),
+ACCOUNT_PATTERNS = (re.compile(r'^/api/agents/v1/theses/%s(/performance|/best-view)?$' % _ID), re.compile(r'^/api/agents/v1/research/%s$' % _ID),
                     re.compile(r'^/api/agents/v1/trades/proposals/pr_[A-Za-z0-9_-]{22}$'))
 # The only things this server may SEND under a connection: a thesis the agent wrote, to be
 # checked, or put in the person's library as a private draft (the person saves it themselves);

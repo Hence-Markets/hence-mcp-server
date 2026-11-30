@@ -337,6 +337,19 @@
     var a = el('a', 'open', label || 'Open in Hence');
     return linkTo(a, url) ? a : null;
   }
+  /* A thesis's price history is always OF something: a period, and one of the thesis's baskets (its main one, or
+     the one built on another venue, or its paper version, which hold different assets). Wherever a figure is
+     shown, which period and which basket is said in words. A period or a basket this page does not know has no
+     words here, and a figure for it is not shown as if it were understood. */
+  var PERIODS = { 30: ['1M', '1 month'], 90: ['3M', '3 months'], 180: ['6M', '6 months'], 365: ['1Y', '1 year'] };
+  var BASKETS = { hyperliquid: 'Perps basket', robinhood_chain: 'Robinhood Chain basket', solana: 'Solana basket', paper: 'Paper basket' };
+  // The figure a list row shows (2026-11-30): the thesis's best view, the one its row on Hence Discover shows. Null when the row carries none.
+  function bestOf(t) {
+    var b = t.best_history;
+    if (!b || typeof b !== 'object' || !isNum(b.return_pct) || !PERIODS[b.period_days]) return null;
+    if (b.basket !== null && b.basket !== undefined && !Object.prototype.hasOwnProperty.call(BASKETS, b.basket)) return null;
+    return b;
+  }
 
   /* ── Hence's own pieces: its mark, an asset's logo, an explanation on hover ─────────────────── */
 
@@ -591,7 +604,9 @@
 
   function performance(card, t, curve) {
     var p = t.performance;
-    var label = el('div', 'label', 'Hypothetical price history' + (p && isNum(p.period_days) ? ', ' + p.period_days + ' days' : ''));
+    var period = p && PERIODS[p.period_days] ? PERIODS[p.period_days][1] : p && isNum(p.period_days) ? p.period_days + ' days' : '';
+    var basket = p && typeof p.basket === 'string' && Object.prototype.hasOwnProperty.call(BASKETS, p.basket) ? BASKETS[p.basket] : '';
+    var label = el('div', 'label', ['Hypothetical price history', period, basket].filter(Boolean).join(', '));
     card.appendChild(label);
     if (!p || typeof p !== 'object') {
       // not read is not flat: say so, and say why when Hence did
@@ -601,6 +616,8 @@
       return;
     }
     if (p.method) label.appendChild(explain(el('span', 'hint', '?'), 'How this is worked out', [p.method]));
+    // another basket of the thesis holds different assets from the ones listed above: never let its line pass for theirs
+    if (basket) card.appendChild(el('div', 'small', 'This is the history of the thesis\'s ' + basket.toLowerCase() + ', which holds different assets from the list above.'));
     // the line itself, when Hence sent its points: what 100 put into this basket, and into the benchmark, became
     if (curve && Array.isArray(curve.dates) && Array.isArray(curve.basket) && curve.dates.length === curve.basket.length && curve.basket.length > 1 && curve.basket.every(isNum)) {
       var bench = Array.isArray(curve.benchmark) && curve.benchmark.length === curve.basket.length && curve.benchmark.every(isNum) ? curve.benchmark : null;
@@ -677,10 +694,22 @@
       // the whole row opens the thesis: here, in the card, where the chat lets a card ask Hence for it (the person's
       // own theses are read as theirs, private ones included); in Hence otherwise, when its address is a plain https one
       var item = el('a', 'item'), id = typeof t.thesis_id === 'string' && UUID.test(t.thesis_id) ? t.thesis_id : null;
-      if (!linkTo(item, t.url, id ? function (otherwise) { return ask(value.which ? 'get_my_thesis' : 'get_thesis', { thesis_id: id }, item, otherwise); } : null)) item = el('div', 'item');
+      // The thesis opens on the view its row's figure describes (that period, that basket), so the number a person
+      // clicked is the number, and the line, they land on. A row with no figure opens as it always has.
+      var best = bestOf(t), asked = { thesis_id: id };
+      if (best) { asked.period_days = best.period_days; if (best.basket) asked.basket = best.basket; }
+      if (!linkTo(item, t.url, id ? function (otherwise) { return ask(value.which ? 'get_my_thesis' : 'get_thesis', asked, item, otherwise); } : null)) item = el('div', 'item');
       var top = el('div', 'top');
       top.appendChild(el('h2', '', t.title || 'Untitled thesis'));
-      if ('return_1m_pct' in t) top.appendChild(explain(el('span', 'tag ' + tone(t.return_1m_pct), pct(t.return_1m_pct)), 'One month, hypothetical',
+      if (best) {
+        top.appendChild(explain(el('span', 'tag ' + tone(best.return_pct), pct(best.return_pct) + ' · ' + PERIODS[best.period_days][0]), 'Best view, hypothetical',
+          [(best.basket ? BASKETS[best.basket] + ', ' : '') + PERIODS[best.period_days][1] + (best.from && best.to ? ': ' + best.from + ' to ' + best.to : '') + '.',
+           'The best of the baskets and periods Hence shows for this thesis. Price history before costs, not a live track record.']));
+      } else if (t.best_history_unread === true) {
+        // not read is not "no history": say which it is
+        top.appendChild(explain(el('span', 'tag', 'n/a'), 'Price history not read',
+          ['Hence did not answer for this row in time. That does not mean the thesis has no history: ask again shortly.']));
+      } else if ('return_1m_pct' in t) top.appendChild(explain(el('span', 'tag ' + tone(t.return_1m_pct), pct(t.return_1m_pct)), 'One month, hypothetical',
         [(t.return_1m_from && t.return_1m_to ? t.return_1m_from + ' to ' + t.return_1m_to + '. ' : '') + 'Price history before costs, not a live track record.']));
       item.appendChild(top);
       if (t.summary) item.appendChild(el('p', '', t.summary));

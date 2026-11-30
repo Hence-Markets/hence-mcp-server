@@ -5,9 +5,11 @@
   * a failed read is an error the model is told about, never an empty or zeroed result;
   * when one of two sources fails, the result says so and is not presented as complete.
 """
+import json
 import os
 import re
 import unittest
+import unittest.mock
 
 from gateway import tools
 from gateway.upstream import Expired, NotFound, Unavailable
@@ -68,7 +70,7 @@ class ReadOnlyByConstruction(unittest.TestCase):
         self.assertEqual(appauth.ACCOUNT_PATHS, ('/api/agents/v1/whoami', '/api/agents/v1/theses', '/api/agents/v1/portfolio', '/api/agents/v1/research',
                                                  '/api/agents/v1/trades/proposals', '/api/agents/v1/trading'))
         self.assertEqual([p.pattern for p in appauth.ACCOUNT_PATTERNS],
-                         [r'^/api/agents/v1/theses/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(/performance)?$',
+                         [r'^/api/agents/v1/theses/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(/performance|/best-view)?$',
                           r'^/api/agents/v1/research/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
                           r'^/api/agents/v1/trades/proposals/pr_[A-Za-z0-9_-]{22}$'])
         ok = '11111111-1111-4111-8111-111111111111'
@@ -159,7 +161,7 @@ class SearchTheses(unittest.TestCase):
         up = StubUpstream(standard_routes())
         first = tools.search_theses({'query': 'oil', 'basket': 'spot'}, up)
         tools.search_theses({'cursor': first['next_cursor'], 'query': 'ignored once a cursor is given'}, up)
-        _, q = up.calls[1]
+        q = up.read(WS + '/catalogue')[1]
         self.assertEqual((q['snapshot'], q['offset'], q['q'], q['venue']), ('snap-fixture-1', 2, 'oil', 'spot'))
 
     def test_the_last_page_has_no_cursor(self):
@@ -197,13 +199,109 @@ class SearchTheses(unittest.TestCase):
             tools.search_theses({'cursor': forged}, StubUpstream(standard_routes()))
 
 
+class RowHistory(unittest.TestCase):
+    """2026-11-30 (Ivan): a list of theses said nothing about how any of them had done. Each row now carries the
+    figure Hence's own Discover row shows, its best view. The rule these pin: a figure that was NOT READ is said
+    to be unread, and is never the same answer as "this thesis has no history"."""
+
+    def test_each_row_carries_the_figure_its_discover_row_shows(self):
+        up = StubUpstream(standard_routes())
+        out = tools.search_theses({}, up)
+        first, second = out['theses']
+        self.assertEqual(first['best_history'], {'return_pct': 26.84, 'period_days': 365, 'basket': 'paper', 'from': '2025-12-01', 'to': '2026-11-29'})
+        self.assertNotIn('best_history_unread', first)
+        # the second thesis has no view that counts: no figure, and that is an answer, not a failed read
+        self.assertIsNone(second['best_history'])
+        self.assertNotIn('best_history_unread', second)
+        # each is read at the row's own version, the one the row describes
+        self.assertEqual((up.read(WS + '/theses/' + T1 + '/best-view'), up.read(WS + '/theses/' + T2 + '/best-view')), ([{'version': 2}], [{'version': 3}]))
+        self.assertIn('best of the baskets and periods', out['history_note'])
+        self.assertIn('not a live track record', out['history_note'])
+        self.assertNotIn('could not be read', out['history_note'])
+        # the line itself is not carried on a row: a row shows a number
+        self.assertNotIn('curve', json.dumps(out))
+
+    def test_a_figure_that_was_not_read_is_said_to_be_unread_never_no_history(self):
+        for failure in (Unavailable('Hence answered 502', 502), NotFound('x'), Expired('x'), {}, {'return_pct': 5}, 'error page',
+                        {'best': {'basket': 'mine', 'days': 365}, 'return_pct': 5, 'complete': True},
+                        {'best': {'basket': 'paper', 'days': 7}, 'return_pct': 5, 'complete': True},
+                        {'best': {'basket': 'paper', 'days': 365}, 'return_pct': None, 'complete': True},
+                        {'best': {'basket': 'paper', 'days': 365}, 'return_pct': 5, 'complete': False}):
+            routes = standard_routes()
+            routes[WS + '/theses/' + T1 + '/best-view'] = failure
+            out = tools.search_theses({}, StubUpstream(routes))
+            first, second = out['theses']
+            self.assertEqual((first['best_history'], first.get('best_history_unread')), (None, True), repr(failure))
+            self.assertNotIn('best_history_unread', second)
+            self.assertIn('of 1 of these could not be read', out['history_note'])
+            self.assertIn('does not mean there is no history', out['history_note'])
+            self.assertEqual([t['thesis_id'] for t in out['theses']], [T1, T2])             # the list itself is still the list
+
+    def test_a_slow_read_is_not_waited_for_for_ever(self):
+        import threading
+        import time
+        release = threading.Event()
+        routes = standard_routes()
+        routes[WS + '/theses/' + T1 + '/best-view'] = lambda q: (release.wait(5), fixture('best_view'))[1]
+        started = time.monotonic()
+        with unittest.mock.patch.object(tools, 'HISTORY_WAIT_S', 0.05):
+            out = tools.search_theses({}, StubUpstream(routes))
+        release.set()
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual((out['theses'][0]['best_history'], out['theses'][0].get('best_history_unread')), (None, True))
+        self.assertIsNone(out['theses'][1]['best_history'])
+        self.assertNotIn('best_history_unread', out['theses'][1])
+
+    def test_a_thesis_still_being_built_is_not_read_and_a_row_with_no_version_is_unread(self):
+        page = fixture('catalogue')
+        page['items'][0]['research_pending'] = True
+        del page['items'][1]['current_version']
+        up = StubUpstream({WS + '/catalogue': page})
+        out = tools.search_theses({}, up)
+        self.assertEqual([c[0] for c in up.calls], [WS + '/catalogue'])                    # neither row asked for a best view
+        self.assertEqual((out['theses'][0]['best_history'], out['theses'][0].get('best_history_unread')), (None, None))
+        self.assertEqual((out['theses'][1]['best_history'], out['theses'][1].get('best_history_unread')), (None, True))
+
+    def test_the_opened_thesis_can_be_read_as_the_view_the_row_named(self):
+        up = StubUpstream(standard_routes())
+        out = tools.get_thesis({'thesis_id': T1, 'period_days': 365, 'basket': 'paper'}, up)
+        self.assertEqual(up.read(WS + '/theses/' + T1 + '/performance'), [{'days': 365, 'live': 1, 'basket': 'paper'}])
+        self.assertEqual((out['performance']['period_days'], out['performance']['basket']), (365, 'paper'))
+        with self.assertRaises(tools.ToolError):
+            tools.get_thesis({'thesis_id': T1, 'basket': 'mine'}, StubUpstream(standard_routes()))
+
+    def test_only_the_figure_of_a_best_view_is_kept_in_memory(self):
+        from gateway import shape, upstream
+        raw = json.dumps(fixture('best_view')).encode()
+        asked, waited = [], []
+        up = upstream.Upstream(base='https://app.example', fetch=lambda url, timeout: (asked.append(url), waited.append(timeout), (200, raw))[2], clock=lambda: 1000.0)
+        got = tools._public_history(up, T1, 2)
+        self.assertEqual(got, shape.best_history(fixture('best_view')))
+        # this one read is given longer than any other (a best view Hence has not worked out yet takes most of a minute),
+        # while the LIST waits only HISTORY_WAIT_S for it: the read finishes behind the answer and the next list has the figure
+        self.assertEqual(waited, [tools.HISTORY_READ_S])
+        self.assertGreater(tools.HISTORY_READ_S, 20)
+        self.assertLessEqual(tools.HISTORY_WAIT_S, 5)
+        self.assertEqual(tools._public_history(up, T1, 2), got)
+        self.assertEqual(len(asked), 1)                                                     # the second came from memory
+        self.assertEqual(list(up._cache.values())[0][1], got)                               # and what is held is the figure, not the year of points
+        # an answer that is not a best view is the caller's error, and nothing is remembered for it
+        bad = upstream.Upstream(base='https://app.example', fetch=lambda url, timeout: (200, b'{"return_pct": 5}'), clock=lambda: 1000.0)
+        with self.assertRaises(ValueError):
+            tools._public_history(bad, T1, 2)
+        self.assertEqual(bad._cache, {})
+        # the same address read WITHOUT keep is a different entry: one can never be handed back as the other
+        self.assertEqual(up.get_json(WS + '/theses/' + T1 + '/best-view', {'version': 2}, ttl=60)['best'], {'basket': 'paper', 'days': 365})
+        self.assertEqual(len(asked), 2)
+
+
 class GetThesis(unittest.TestCase):
     def test_a_thesis_with_its_price_history(self):
         up = StubUpstream(standard_routes())
         out = tools.get_thesis({'thesis_id': T1.upper(), 'period_days': 180}, up)
         self.assertEqual([c[0] for c in up.calls], [WS + '/theses/' + T1, WS + '/theses/' + T1 + '/performance'])
         self.assertEqual(up.calls[1][1], {'days': 180, 'live': 1})
-        self.assertEqual(out['performance']['period_days'], 180)
+        self.assertEqual((out['performance']['period_days'], out['performance']['basket']), (180, None))
         self.assertEqual(out['performance']['return_pct'], 11.36)
         self.assertIn('cannot place trades', out['how_to_trade'])
         self.assertNotIn('related', out)

@@ -1,0 +1,33 @@
+{
+ "thesis_id": "11111111-1111-4111-8111-111111111111",
+ "version": 2,
+ "return_pct": 26.840436182682836,
+ "from": "2025-12-01",
+ "to": "2026-11-29",
+ "benchmark": "SPY",
+ "benchmark_return_pct": 11.2,
+ "max_drawdown_pct": -9.1,
+ "complete": true,
+ "observations": 286,
+ "methodology": "Fixed weights.",
+ "excluded": [],
+ "basis_prices": {
+  "perp:xyz:NVDA": 1
+ },
+ "curve": [
+  {
+   "date": "2025-12-01",
+   "value": 100.0,
+   "benchmark": 100.0
+  },
+  {
+   "date": "2026-11-29",
+   "value": 126.84,
+   "benchmark": 111.2
+  }
+ ],
+ "best": {
+  "basket": "paper",
+  "days": 365
+ }
+}

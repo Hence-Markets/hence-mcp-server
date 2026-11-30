@@ -64,18 +64,26 @@ class Upstream:
     def base(self):
         return (self._base or config.app_base()).rstrip('/')
 
-    def get_json(self, path, query=None, ttl=0):
-        """GET base+path?query as JSON. `path` is built by the caller from validated parts only."""
+    def get_json(self, path, query=None, ttl=0, keep=None, timeout=None):
+        """GET base+path?query as JSON. `path` is built by the caller from validated parts only.
+        `timeout` (seconds) is for the one read that is known to be slow when the app has not
+        worked it out yet; everything else waits config.UPSTREAM_TIMEOUT_S.
+
+        `keep`, when given, is applied to the answer, and ITS result is what is returned and
+        remembered for `ttl`: a caller that needs one figure out of a large answer (a list row's
+        price history is a number; the app's answer carries a year of daily points) does not hold
+        the whole answer in memory. What `keep` raises is the caller's, and nothing is remembered."""
         qs = urllib.parse.urlencode([(k, v) for k, v in (query or {}).items() if v not in (None, '')])
         url = self.base() + path + ('?' + qs if qs else '')
+        held = url if keep is None else url + ' kept'       # a space is in no URL: the two can never be mistaken
         now = self._clock()
         if ttl:
             with self._lock:
-                hit = self._cache.get(url)
+                hit = self._cache.get(held)
                 if hit and hit[0] > now:
                     return hit[1]
         try:
-            status, raw = self._fetch(url, config.UPSTREAM_TIMEOUT_S)
+            status, raw = self._fetch(url, timeout or config.UPSTREAM_TIMEOUT_S)
         except Exception as e:  # transport: DNS, refused, timeout, TLS
             raise Unavailable('Hence could not be reached (%s)' % e.__class__.__name__)
         if status == 404:
@@ -88,6 +96,8 @@ class Upstream:
             data = json.loads(raw.decode('utf-8'))
         except Exception:
             raise Unavailable('Hence gave an answer that could not be read')
+        if keep is not None:
+            data = keep(data)
         if ttl:
             with self._lock:
                 if len(self._cache) >= self.MAX_ENTRIES:
@@ -100,5 +110,5 @@ class Upstream:
                     while len(self._cache) >= self.MAX_ENTRIES:
                         keyed = next((k for k in self._cache if '?' in k), None)
                         self._cache.pop(keyed if keyed is not None else next(iter(self._cache)))
-                self._cache[url] = (now + ttl, data)
+                self._cache[held] = (now + ttl, data)
         return data

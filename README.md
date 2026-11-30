@@ -25,8 +25,8 @@ opens the returned link in Hence.
 
 | Tool | What it reads |
 |---|---|
-| `search_theses` | Public theses, by words, basket (perps or spot) and order; paged with a cursor |
-| `get_thesis` | One thesis: the claim, holdings with weights and reasons, other baskets, sources, checkpoints, and a price history |
+| `search_theses` | Public theses, by words, basket (perps or spot) and order; paged with a cursor. Each row carries `best_history`, the figure its row on Hence Discover shows |
+| `get_thesis` | One thesis: the claim, holdings with weights and reasons, other baskets, sources, checkpoints, and a price history for a chosen period and basket |
 | `get_featured_theses` | Today's featured selection |
 | `search_markets` | What trades on Hence and where: perpetuals with live price, funding and open interest, Robinhood Chain spot tokens, stocks and tokens on Solana (one row per stock), and outcome (event) markets on Hyperliquid, one row per side |
 | `get_asset` | Research on one asset: its live price on each venue, 90 days of daily prices, and for a listed company its profile, analyst ratings and targets, insider trades, earnings, headlines, fundamentals and Hence's own daily analysis. Also answers for a US-listed company Hence does not trade |
@@ -41,7 +41,7 @@ None publishes on the agent's say-so, and only `place_trade` places an order.
 | Tool | What it reads | Needs |
 |---|---|---|
 | `get_my_account` | The connected person's Hence username | Their Hence account connected, permission `account:read` |
-| `list_my_theses` | Their theses: written, saved, followed, held on paper or archived, private ones included | `theses:read` |
+| `list_my_theses` | Their theses: written, saved, followed, held on paper or archived, private ones included, each with its `best_history` | `theses:read` |
 | `get_my_thesis` | One of them in full, with versions and a price history | `theses:read` |
 | `get_my_portfolio` | Open perpetual positions read live, the Hyperliquid account's value and available cash (by its account mode), outcome-market positions, realized trading results, and the last account value Hence recorded. With `include_spot`, Robinhood Chain tokens and wallet stablecoins too. It says what it does not include, and never adds the parts into one total | `portfolio:read` |
 | `check_thesis` | Hence's verdict on a thesis the agent wrote: every problem at once, warnings, and the thesis as Hence would store it. Saves nothing | `theses:write` |
@@ -215,9 +215,16 @@ own permission, `trades:place`: a person who let an agent prepare trades has not
 
 In a host that supports MCP Apps (Claude, Claude Desktop, VS Code Copilot and others), a
 thesis is drawn in the conversation instead of only being described: its holdings as bars, the
-price history as figures, the checkpoints, and a button that opens it in Hence. The five tools
-that return a thesis or a list of theses point at one page, `ui://hence/thesis-card`
-(`data/thesis-card.html`, served by `gateway/cards.py`).
+price history as a line and figures, the checkpoints, and a button that opens it in Hence. A
+list row shows the thesis's best view (the figure its row on Hence Discover shows, with its
+period), and opens the thesis on that same view. The tools that return a thesis or a list of
+theses point at one page, `data/thesis-card.html`, served by `gateway/cards.py`.
+
+The page's address carries its version: `ui://hence/thesis-card-<ten hex characters of its
+content>`. A changed page is a new address, so a chat that asks for the tools again fetches it
+and no older copy can answer for it. The plain name and every older address still read, as the
+page is now, so a card in an old conversation keeps drawing. A row's figure that could not be
+read in time is marked `best_history_unread`, which is not the same as having no history.
 
 The page is drawn in Hence's own look: its tri-dot mark, near-black surfaces, mono labels, green
 and red kept for money, and its iridescent gradient on one headline (a light chat gets the same

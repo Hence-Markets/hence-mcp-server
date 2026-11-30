@@ -12,7 +12,7 @@ limits, today's use, when it ends, and its recent orders). It never calls an ord
 unless the order's own status says so.
 
 How it fits together:
-  - a tool that has a card says so in its definition: _meta.ui.resourceUri = CARD;
+  - a tool that has a card says so in its definition: _meta.ui.resourceUri = address(), the page's name and version;
   - the host fetches that address with resources/read and gets one self-contained HTML page;
   - the host hands the page the tool's result, and the page draws it.
 
@@ -34,12 +34,16 @@ and tests/test_trades.py pin that.
 Until 2026-11-15 the page loaded nothing at all and looked like nothing in particular. It is
 now drawn in Hence's own look, with the logos people know the assets by.
 """
+import hashlib
+import re
 import urllib.parse
 import os
 
 from . import config
 
+# The page's name. The address a tool points a chat at is this plus the page's own version (address()).
 CARD = 'ui://hence/thesis-card'
+_ADDRESS = re.compile(r'^ui://hence/thesis-card(?:-[0-9a-f]{10})?$')
 MIME = 'text/html;profile=mcp-app'
 # the tools whose answer the card can draw: one thesis, a list of them, what can be traded
 # (one market in full, or a list), a prepared trade, or an order the agent placed and what it may place
@@ -57,13 +61,28 @@ def html():
     return _HTML
 
 
+def address():
+    """Where a chat fetches the page: its name plus ten hex characters of its own content.
+
+    Why (2026-11-30): the page had ONE fixed address, so nothing told a chat that the page had changed.
+    A fix to the card shipped and Claude's desktop app, open since before it, kept drawing the copy it
+    already held: the card was dead there until the app was restarted, while a freshly loaded claude.ai
+    showed the fixed one. With the version in the address, a new page is a new address: a chat that asks
+    this server what its tools are gets it and fetches it, and no copy of an older page can answer for it.
+    A page that cannot be read from disk has no version: the plain name is given, and read() says so."""
+    try:
+        return '%s-%s' % (CARD, hashlib.sha256(html().encode('utf-8')).hexdigest()[:10])
+    except OSError:
+        return CARD
+
+
 def tool_meta(name):
     """What a tool's definition carries when it has a card, else None."""
-    return {'ui': {'resourceUri': CARD}} if name in TOOLS else None
+    return {'ui': {'resourceUri': address()}} if name in TOOLS else None
 
 
 def listing():
-    return [{'uri': CARD, 'name': 'hence-thesis-card', 'title': 'Hence thesis card',
+    return [{'uri': address(), 'name': 'hence-thesis-card', 'title': 'Hence thesis card',
              'description': 'Draws a Hence thesis, a list of theses, a market with its live figures, a list of markets, a trade prepared '
                             'for the person to review and sign in Hence, or an order the agent placed and what it may place, inside the '
                             'conversation.', 'mimeType': MIME}]
@@ -81,11 +100,14 @@ def image_origins():
 
 def read(uri):
     """The resources/read answer for `uri`, or None when this server has no such resource.
-    Raises OSError when the page cannot be read from disk."""
-    if uri != CARD:
+    Raises OSError when the page cannot be read from disk.
+
+    The plain name and ANY version of it are answered with the page as it is now, under the address that
+    was asked for: a card in an older conversation points at the address of its day, and must still draw."""
+    if not isinstance(uri, str) or not _ADDRESS.match(uri):
         return None
     return {'contents': [{
-        'uri': CARD, 'mimeType': MIME, 'text': html(),
+        'uri': uri, 'mimeType': MIME, 'text': html(),
         # Images from Hence's own address (asset logos), and nothing else: no address the page may call, frame or
         # be based on. Everything it shows as a figure arrives from the host.
         '_meta': {'ui': {'csp': {'connectDomains': [], 'resourceDomains': image_origins(), 'frameDomains': [], 'baseUriDomains': []}, 'prefersBorder': False}},

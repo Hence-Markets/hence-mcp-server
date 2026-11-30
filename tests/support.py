@@ -21,16 +21,19 @@ class StubUpstream:
         self.routes = dict(routes or {})
         self.calls = []
 
-    def get_json(self, path, query=None, ttl=0):
+    def get_json(self, path, query=None, ttl=0, keep=None, timeout=None):
         self.calls.append((path, dict(query or {})))
         if path not in self.routes:
             raise AssertionError('unexpected upstream read: %s' % path)
         answer = self.routes[path]
         if isinstance(answer, BaseException):
             raise answer
-        if callable(answer):
-            return answer(dict(query or {}))
-        return copy.deepcopy(answer)
+        out = answer(dict(query or {})) if callable(answer) else copy.deepcopy(answer)
+        return keep(out) if keep is not None else out          # as Upstream does: the caller keeps one figure of a large answer
+
+    def read(self, path):
+        """Every query this path was read with, in order."""
+        return [q for p, q in self.calls if p == path]
 
 
 def standard_routes():
@@ -41,6 +44,9 @@ def standard_routes():
         ws + '/theses/' + T1: fixture('thesis'),
         ws + '/theses/' + T1 + '/performance': fixture('performance'),
         ws + '/theses/' + T1 + '/related': fixture('related'),
+        # a list row's figure: the first thesis has a best view, the second has no view that counts
+        ws + '/theses/' + T1 + '/best-view': fixture('best_view'),
+        ws + '/theses/' + T2 + '/best-view': {'thesis_id': T2, 'version': 3, 'best': None},
         '/api/screener/hl': fixture('screener_hl'),
         '/api/screener/spot': fixture('screener_spot'),
         # outcome markets: one two-sided market, one question with two answers, one that has settled
