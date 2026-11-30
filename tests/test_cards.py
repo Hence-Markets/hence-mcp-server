@@ -186,6 +186,8 @@ class ThePage(unittest.TestCase):
         self.assertIn("return Object.prototype.hasOwnProperty.call(WRAPPED, T) ? 'perp:' + WRAPPED[T] : T + '.US';", body)
         self.assertIn("ask('get_asset', { id: which }, name, null);", html)
         self.assertIn("if (!canCall) return;", html)                                             # no asking: the row behaves as it did
+        # and in a chat that lets a card ask for nothing, the name is not dressed as a link at all (a link that opens nothing)
+        self.assertIn("if (which && canCall) {\n        name.className = 'sym go'; name.tabIndex = 0; name.setAttribute('role', 'link');", html)
         # what it sends is something get_asset accepts
         for good in ('perp:ETH', 'perp:xyz:HOOD', 'UBER.US', 'hip4:1212:0'):
             self.assertTrue(tools._ASSET_ID.match(good) or shape.OUTCOME_ID_RE.match(good), good)
@@ -268,6 +270,25 @@ class ThePage(unittest.TestCase):
         # never sends a message into the chat, changes what the model is told, or reads another resource
         self.assertEqual(len(re.findall(r"request\('tools/call'", html)), 1)
         self.assertNotRegex(html, r"request\('(ui/message|ui/update-model-context|resources/read)'")
+
+    def test_the_greeting_carries_the_three_names_the_chat_checks(self):
+        # 2026-11-30, found in Claude: the card greeted the chat with MCP's own handshake (`clientInfo`, `capabilities`)
+        # and no `appInfo`. A chat built on the official MCP Apps library answers that with "Invalid params for
+        # ui/initialize: appInfo" and STILL hands the card its answer. So the card drew, never learned that the chat
+        # opens links and calls tools, and every click on it was dead, while the stand-in chat it had been tested in
+        # (which took any greeting) showed everything working. McpUiInitializeRequest has exactly these three
+        # fields and requires all of them; `appInfo` is an Implementation, which needs a name and a version.
+        html = page()
+        greeting = re.search(r"request\('ui/initialize', \{(.*?)\}\)\n", html, re.S)
+        self.assertTrue(greeting, 'the card sends no ui/initialize')
+        said = greeting.group(1)
+        top = re.sub(r"\{[^{}]*\}", '{}', said)                                     # the fields of the greeting itself, not of what is inside them
+        self.assertEqual(set(re.findall(r"(\w+):", top)), {'protocolVersion', 'appInfo', 'appCapabilities'})
+        self.assertRegex(said, r"appInfo: \{ name: '[^']+', version: '[^']+' \}")
+        self.assertRegex(said, r"protocolVersion: '2026-01-26'")
+        # what the chat lets the card do is read from the answer to that greeting, and nowhere else
+        self.assertIn("canOpen = !!(r && r.hostCapabilities && r.hostCapabilities.openLinks);", html)
+        self.assertIn("canCall = !!(r && r.hostCapabilities && r.hostCapabilities.serverTools);", html)
 
     def test_a_market_is_drawn_from_the_fields_the_search_returns(self):
         html = page()
