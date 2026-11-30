@@ -559,8 +559,9 @@
       row.appendChild(logo(h.instrument_id || h.market_id, h.symbol, null, h.venue));
       if (h.name && ticker(h.name) !== ticker(h.symbol)) name.appendChild(el('small', '', h.name));
       // the name opens the asset here (its price, its history, what it is). The rest of the row still says why it is held.
+      // Only where the chat lets the card ask for it: a name that looks like a link and opens nothing is a dead click.
       var which = assetId(h);
-      if (which) {
+      if (which && canCall) {
         name.className = 'sym go'; name.tabIndex = 0; name.setAttribute('role', 'link');
         var see = function (ev) {
           if (ev.type === 'keydown' && ev.key !== 'Enter') return;
@@ -1287,7 +1288,15 @@
     new ResizeObserver(reportSize).observe(document.body);
   }
 
-  request('ui/initialize', { protocolVersion: '2026-01-26', clientInfo: { name: 'hence-thesis-card', version: '1' }, appCapabilities: {}, capabilities: {} })
+  /* The greeting. Its three fields are the ones the chat's side checks, under the names the MCP Apps
+     specification gives them: `appInfo` (who this page is), `appCapabilities`, `protocolVersion`.
+     Until 2026-11-30 this sent `clientInfo` and `capabilities` (MCP's own handshake, a different one)
+     and no `appInfo`. A chat built on the official library refuses that ("Invalid params for
+     ui/initialize: appInfo") and STILL hands the card its answer. So the card drew, never learned what
+     the chat lets it do, and treated every such chat as one that opens nothing and reads nothing: in
+     Claude a click on a thesis or a holding did nothing. The stand-in chat this was tested in took any
+     greeting, which is why it was not seen; tests/test_cards.py now pins the three names. */
+  request('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'hence-thesis-card', version: '1' }, appCapabilities: {} })
     .then(function (r) {
       applyContext(r && r.hostContext);
       canOpen = !!(r && r.hostCapabilities && r.hostCapabilities.openLinks);
