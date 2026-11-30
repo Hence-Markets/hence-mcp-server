@@ -502,7 +502,7 @@ class TheCard(unittest.TestCase):
         self.assertIn('place_trade', cards.TOOLS)
         self.assertIn('get_trading_status', cards.TOOLS)
         for t in tools.TRADING_TOOLS:
-            self.assertEqual(tools.public_definition(t)['_meta']['ui'], {'resourceUri': 'ui://hence/thesis-card'})
+            self.assertEqual(tools.public_definition(t)['_meta']['ui'], {'resourceUri': cards.address()})
 
     def test_a_placed_order_is_drawn_and_a_fill_only_from_a_fill(self):
         html = self.html

@@ -40,11 +40,41 @@ class Served(unittest.TestCase):
     def test_the_card_is_listed_and_read_in_both_eras(self):
         for make in (modern, legacy):
             status, out = self.run_(make('resources/list'))
-            self.assertEqual((status, [r['uri'] for r in out['result']['resources']]), (200, ['ui://hence/thesis-card']), make.__name__)
+            self.assertEqual((status, [r['uri'] for r in out['result']['resources']]), (200, [cards.address()]), make.__name__)
             self.assertEqual(out['result']['resources'][0]['mimeType'], 'text/html;profile=mcp-app')
-            status, out = self.run_(make('resources/read', {'uri': 'ui://hence/thesis-card'}))
+            status, out = self.run_(make('resources/read', {'uri': cards.address()}))
             content = out['result']['contents'][0]
-            self.assertEqual((status, content['uri'], content['mimeType'], content['text']), (200, cards.CARD, cards.MIME, page()), make.__name__)
+            self.assertEqual((status, content['uri'], content['mimeType'], content['text']), (200, cards.address(), cards.MIME, page()), make.__name__)
+
+    def test_the_address_carries_the_pages_version_so_a_changed_page_is_a_new_address(self):
+        # 2026-11-30: the page had ONE fixed address, so nothing told a chat it had changed. A fix to the card shipped and
+        # Claude's desktop app, open since before it, kept drawing the copy it held: dead until the app was restarted.
+        import hashlib
+        self.assertEqual(cards.address(), 'ui://hence/thesis-card-' + hashlib.sha256(page().encode('utf-8')).hexdigest()[:10])
+        self.assertRegex(cards.address(), r'^ui://hence/thesis-card-[0-9a-f]{10}$')
+        with mock.patch.object(cards, '_HTML', page() + '<!-- one byte more -->'):
+            changed = cards.address()
+        self.assertNotEqual(changed, cards.address())
+        self.assertRegex(changed, r'^ui://hence/thesis-card-[0-9a-f]{10}$')
+        # every tool with a card, and the listing, name the SAME current address
+        listed = {t['name']: t['_meta'].get('ui') for t in self.run_(modern('tools/list'))[1]['result']['tools']}
+        self.assertEqual({v['resourceUri'] for v in listed.values() if v}, {cards.address()})
+        # a page that cannot be read has no version: the plain name is given, not a made-up one
+        with mock.patch.object(cards, '_HTML', None), mock.patch('builtins.open', side_effect=OSError('gone')):
+            self.assertEqual(cards.address(), cards.CARD)
+
+    def test_the_plain_name_and_every_older_address_still_draw_the_page(self):
+        # a card in an older conversation points at the address of its day; it must still draw, as the page is now
+        for uri in (cards.CARD, cards.address(), 'ui://hence/thesis-card-0123456789', 'ui://hence/thesis-card-ffffffffff'):
+            status, out = self.run_(modern('resources/read', {'uri': uri}))
+            content = out['result']['contents'][0]
+            self.assertEqual((status, content['uri'], content['text']), (200, uri, page()), uri)        # answered under the address asked for
+            self.assertEqual(content['_meta']['ui']['csp']['connectDomains'], [])
+        # and nothing that only looks like one
+        for uri in ('ui://hence/thesis-card-', 'ui://hence/thesis-card-123', 'ui://hence/thesis-card-0123456789a', 'ui://hence/thesis-card-ABCDEF0123',
+                    'ui://hence/thesis-card-0123456789/..', 'ui://hence/thesis-card?v=0123456789', 'ui://hence/thesis-cards', 'xui://hence/thesis-card'):
+            status, out = self.run_(modern('resources/read', {'uri': uri}))
+            self.assertEqual((status, out['error']['code']), (200, protocol.INVALID_PARAMS), uri)
 
     def test_the_page_may_load_images_from_hence_and_reach_nothing_else(self):
         # Until 2026-11-15 this policy was empty. The card now draws asset logos, so it may load an image from Hence's own
@@ -83,7 +113,7 @@ class Served(unittest.TestCase):
         self.assertEqual(with_card, ['get_asset', 'get_featured_theses', 'get_my_thesis', 'get_thesis', 'get_trade_proposals', 'get_trading_status',
                                      'list_my_theses', 'place_trade', 'propose_basket', 'propose_trade', 'search_markets', 'search_theses'])
         for name in with_card:
-            self.assertEqual(listed[name], {'resourceUri': 'ui://hence/thesis-card'})
+            self.assertEqual(listed[name], {'resourceUri': cards.address()})
         # nothing else that writes, and nothing that reads the person's money, draws itself into a chat
         for name in ('save_thesis_draft', 'start_thesis_research', 'get_my_portfolio', 'get_my_account', 'check_thesis'):
             self.assertIsNone(listed[name], name)
@@ -171,7 +201,9 @@ class ThePage(unittest.TestCase):
         self.assertIn("tell(origin, text || 'Hence could not answer. Nothing was opened.');", asked)
         self.assertIn("if (otherwise) otherwise();", asked)
         # the person's own theses are read as theirs (private ones included), anyone else's as public
-        self.assertIn("return ask(value.which ? 'get_my_thesis' : 'get_thesis', { thesis_id: id }, item, otherwise);", html)
+        self.assertIn("return ask(value.which ? 'get_my_thesis' : 'get_thesis', asked, item, otherwise);", html)
+        # what is asked: the thesis, and (2026-11-30) the view its row's figure describes, so the number clicked is the number landed on
+        self.assertIn("var best = bestOf(t), asked = { thesis_id: id };\n      if (best) { asked.period_days = best.period_days; if (best.basket) asked.basket = best.basket; }", html)
         self.assertIn("id = typeof t.thesis_id === 'string' && UUID.test(t.thesis_id) ? t.thesis_id : null;", html)
         # a new answer from the chat starts over; a step inside the card keeps the way back
         self.assertIn("if (stepped !== true) trail = [];", html)
@@ -270,6 +302,30 @@ class ThePage(unittest.TestCase):
         # never sends a message into the chat, changes what the model is told, or reads another resource
         self.assertEqual(len(re.findall(r"request\('tools/call'", html)), 1)
         self.assertNotRegex(html, r"request\('(ui/message|ui/update-model-context|resources/read)'")
+
+    def test_a_row_shows_its_figure_says_what_it_is_of_and_never_passes_unread_for_none(self):
+        # 2026-11-30 (Ivan): a list said nothing about how any thesis had done. A row shows the figure Hence's own Discover row
+        # shows, with its period, and its tooltip names the basket and says it is the BEST view and hypothetical.
+        html = page()
+        row = html[html.index('  function list(value) {'):html.index('  /* A trade the agent PREPARED')]
+        self.assertIn("pct(best.return_pct) + ' · ' + PERIODS[best.period_days][0]", row)
+        self.assertIn("'Best view, hypothetical'", row)
+        self.assertIn("'The best of the baskets and periods Hence shows for this thesis. Price history before costs, not a live track record.'", row)
+        # a figure that was not read is said to be unread; a thesis with no history shows no figure at all
+        self.assertIn("} else if (t.best_history_unread === true) {", row)
+        self.assertIn("'Price history not read'", row)
+        self.assertIn('That does not mean the thesis has no history', row)
+        # a figure is shown only for a period and a basket this page has words for, and only when it is a number
+        best = html[html.index('  function bestOf(t) {'):html.index('  /* ── Hence\'s own pieces')]
+        self.assertIn("if (!b || typeof b !== 'object' || !isNum(b.return_pct) || !PERIODS[b.period_days]) return null;", best)
+        self.assertIn("if (b.basket !== null && b.basket !== undefined && !Object.prototype.hasOwnProperty.call(BASKETS, b.basket)) return null;", best)
+        self.assertIn("var PERIODS = { 30: ['1M', '1 month'], 90: ['3M', '3 months'], 180: ['6M', '6 months'], 365: ['1Y', '1 year'] };", html)
+        # the baskets the page has words for are the ones the server may name, no more and no fewer
+        named = re.search(r"var BASKETS = \{(.*?)\};", html).group(1)
+        self.assertEqual(sorted(re.findall(r"(\w+): '", named)), sorted(shape.HISTORY_BASKETS))
+        # the opened thesis says which period and which basket its history is of, and that another basket is not the list above
+        self.assertIn("var label = el('div', 'label', ['Hypothetical price history', period, basket].filter(Boolean).join(', '));", html)
+        self.assertIn("which holds different assets from the list above.", html)
 
     def test_the_greeting_carries_the_three_names_the_chat_checks(self):
         # 2026-11-30, found in Claude: the card greeted the chat with MCP's own handshake (`clientInfo`, `capabilities`)

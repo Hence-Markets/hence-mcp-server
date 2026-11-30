@@ -236,9 +236,16 @@ def _count(v):
     return len(v) if isinstance(v, list) else 0
 
 
-def performance(p, period_days):
+# The baskets a thesis's price history can be read for, as Hence names them, and the periods its page offers.
+HISTORY_BASKETS = ('hyperliquid', 'robinhood_chain', 'solana', 'paper')
+HISTORY_PERIODS = (30, 90, 180, 365)
+
+
+def performance(p, period_days, basket=None):
     """The replay of a basket over a window. Figures are stated only as the app computed them;
-    `complete` false means some holdings had no price history for the whole window."""
+    `complete` false means some holdings had no price history for the whole window. `basket` is
+    the one that was asked for (None: the thesis's main basket), so a reader of the figures is
+    never left to assume which holdings they describe."""
     if not isinstance(p, dict):
         return None
     latest = p.get('latest') if isinstance(p.get('latest'), dict) else None
@@ -246,6 +253,7 @@ def performance(p, period_days):
     out = {
         'kind': 'hypothetical_price_history',
         'period_days': period_days,
+        'basket': basket,
         'from': text(p.get('from')),
         'to': text(p.get('to')),
         'return_pct': num(p.get('return_pct'), 2),
@@ -262,6 +270,26 @@ def performance(p, period_days):
                          'live': latest.get('live') is True,
                          'delayed_holdings': _count(latest.get('delayed'))}
     return out
+
+
+def best_history(raw):
+    """A list row's figure: the best view Hence's own Discover row shows for the thesis (the best
+    complete, whole-period closed-day replay over the baskets and periods its page offers).
+
+    -> {'return_pct', 'period_days', 'basket', 'from', 'to'}, or None when the thesis has no view
+    that counts (no figure, never a zero). Raises ValueError when the answer is not a best view:
+    the caller marks the row as NOT READ, which is a different thing from "has no history"."""
+    if not isinstance(raw, dict) or 'best' not in raw:
+        raise ValueError('not a best view')
+    best = raw['best']
+    if best is None:
+        return None
+    pct = num(raw.get('return_pct'), 2)
+    if (not isinstance(best, dict) or best.get('days') not in HISTORY_PERIODS or isinstance(best.get('days'), bool)
+            or best.get('basket') not in (None,) + HISTORY_BASKETS or pct is None or raw.get('complete') is not True):
+        raise ValueError('not a best view')
+    return {'return_pct': pct, 'period_days': best['days'], 'basket': best.get('basket'),
+            'from': text(raw.get('from'), 10), 'to': text(raw.get('to'), 10)}
 
 
 CARD_ONLY = 'card'            # a top-level key of an answer that only the chat card draws (see protocol._for_the_model)

@@ -119,6 +119,28 @@ class Cards(unittest.TestCase):
         self.assertIsNone(c['return_1m_from'])
 
 
+class BestHistory(unittest.TestCase):
+    def test_a_rows_figure_is_the_best_view_and_which_view_it_is(self):
+        self.assertEqual(shape.best_history(fixture('best_view')),
+                         {'return_pct': 26.84, 'period_days': 365, 'basket': 'paper', 'from': '2025-12-01', 'to': '2026-11-29'})
+        lead = shape.best_history(dict(fixture('best_view'), best={'basket': None, 'days': 30}))
+        self.assertEqual((lead['basket'], lead['period_days']), (None, 30))                   # null: the thesis's main basket
+        self.assertNotIn('curve', lead)
+
+    def test_no_view_that_counts_is_none_and_anything_else_is_an_error(self):
+        self.assertIsNone(shape.best_history({'thesis_id': T1, 'version': 2, 'best': None}))
+        good = fixture('best_view')
+        for broken in (None, 'error page', [], {}, {'return_pct': 5, 'complete': True}, dict(good, best='paper'), dict(good, best={'basket': 'mine', 'days': 365}),
+                       dict(good, best={'basket': 'paper', 'days': 7}), dict(good, best={'basket': 'paper', 'days': True}), dict(good, best={'basket': 'paper'}),
+                       dict(good, return_pct=None), dict(good, return_pct='26.8'), dict(good, return_pct=float('nan')), dict(good, complete=False)):
+            with self.assertRaises(ValueError, msg=repr(broken)[:80]):
+                shape.best_history(broken)
+
+    def test_the_figures_say_which_basket_they_describe(self):
+        self.assertIsNone(shape.performance(fixture('performance'), 90)['basket'])
+        self.assertEqual(shape.performance(fixture('performance'), 365, 'paper')['basket'], 'paper')
+
+
 class Markets(unittest.TestCase):
     def test_a_perp_row(self):
         rows = fixture('screener_hl')['rows']

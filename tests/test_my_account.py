@@ -32,6 +32,8 @@ DETAIL = dict(ROW, created_at='2026-11-01T00:00:00', body={
     'evidence': [{'title': 'Filing', 'url': 'https://sec.gov/x', 'publisher': 'SEC', 'published_at': '2026-10-01'}],
     'milestones': [{'by': '2026-11-30', 'observable': 'NVDA results', 'direction': 'supports'}], 'venue_baskets': {}},
     versions=[{'version': 1, 'change_reason': 'first', 'created_at': '2026-11-01'}, {'version': 2, 'change_reason': 'reweighted', 'created_at': '2026-11-02'}])
+BEST = {'thesis_id': T1, 'version': 2, 'return_pct': 12.345, 'from': '2026-05-30', 'to': '2026-11-29', 'benchmark': 'BTC', 'benchmark_return_pct': 4.0,
+        'complete': True, 'best': {'basket': None, 'days': 180}}
 PERF = {'thesis_id': T1, 'from': '2026-08-15', 'to': '2026-11-12', 'return_pct': -6.86, 'benchmark': 'BTC', 'benchmark_return_pct': 13.3,
         'max_drawdown_pct': -17.9, 'complete': True, 'excluded': [], 'methodology': 'Fixed weights.',
         'latest': {'at': '2026-11-13T13:00:00', 'return_pct': -7.5, 'live': True, 'delayed': 2}}
@@ -58,9 +60,15 @@ class App:
     def get(self, grant, path, query=None):
         self.read.append((grant, path, dict(query or {})))
         answer = self.answers[path]
+        if callable(answer):
+            answer = answer(dict(query or {}))
         if isinstance(answer, BaseException):
             raise answer
         return json.loads(json.dumps(answer))
+
+    def asked(self, path):
+        """Every query this path was read with, in order."""
+        return [q for _, p, q in self.read if p == path]
 
     def forget(self, token):
         pass
@@ -122,9 +130,10 @@ class MyTheses(Case):
         return dict({'theses': [ROW], 'total': 1, 'snapshot': 'snap1', 'next_offset': None, 'unread': 0, 'as_of': 'now'}, **over)
 
     def test_the_list_is_read_under_the_connection_and_says_whose_and_who_sees_it(self):
-        app = App({BASE + '/theses': self.page()})
+        app = App({BASE + '/theses': self.page(), BASE + '/theses/%s/best-view' % T1: BEST})
         got = self.value('list_my_theses', {}, app)
-        self.assertEqual(app.read, [(GRANT, BASE + '/theses', {'filter': 'created', 'limit': 10})])
+        # the list, then the one private row's best view: both under the person's connection, and nothing else
+        self.assertEqual(app.read, [(GRANT, BASE + '/theses', {'filter': 'created', 'limit': 10}), (GRANT, BASE + '/theses/%s/best-view' % T1, {'version': 2})])
         card = got['theses'][0]
         self.assertEqual((card['thesis_id'], card['title'], card['yours'], card['visibility'], card['status'], card['saved']),
                          (T1, 'Overbuilt', True, 'private', 'active', True))
@@ -137,9 +146,38 @@ class MyTheses(Case):
         app = App({BASE + '/theses': self.page(total=30, next_offset=5)})
         first = self.value('list_my_theses', {'which': 'saved', 'limit': 5}, app)
         self.value('list_my_theses', {'which': 'saved', 'limit': 5, 'cursor': first['next_cursor']}, app)
-        self.assertEqual(app.read[-1][2], {'filter': 'saved', 'limit': 5, 'snapshot': 'snap1', 'offset': 5})
+        self.assertEqual(app.asked(BASE + '/theses')[-1], {'filter': 'saved', 'limit': 5, 'snapshot': 'snap1', 'offset': 5})
         self.assertIn('different list', self.refusal('list_my_theses', {'which': 'created', 'cursor': first['next_cursor']}, app))
         self.assertIn('not valid', self.refusal('list_my_theses', {'cursor': 'garbage'}, app))
+
+    def test_a_private_row_is_read_as_the_person_and_a_public_one_as_anyone(self):
+        # 2026-11-30: each row carries the figure its Discover row shows. A private thesis is the person's alone, so its
+        # figure is read under their connection; a public one is read as any visitor reads it, which costs the connection nothing.
+        ws = '/api/thesis-workspace'
+        app = App({BASE + '/theses': self.page(), BASE + '/theses/%s/best-view' % T1: BEST})
+        got = self.value('list_my_theses', {}, app)
+        self.assertEqual(got['theses'][0]['best_history'], {'return_pct': 12.35, 'period_days': 180, 'basket': None, 'from': '2026-05-30', 'to': '2026-11-29'})
+        self.assertNotIn('best_history_unread', got['theses'][0])
+        self.assertEqual(self.up.read(ws + '/theses/%s/best-view' % T1), [])                  # a private thesis is never asked for as a visitor
+        self.assertIn('best of the baskets and periods', got['history_note'])
+        app = App({BASE + '/theses': self.page(theses=[dict(ROW, visibility='local')])})
+        got = self.value('list_my_theses', {}, app)
+        self.assertEqual(app.asked(BASE + '/theses/%s/best-view' % T1), [])
+        self.assertEqual(self.up.read(ws + '/theses/%s/best-view' % T1), [{'version': 2}])
+        self.assertEqual((got['theses'][0]['best_history']['return_pct'], got['theses'][0]['best_history']['basket']), (26.84, 'paper'))
+
+    def test_a_figure_hence_did_not_give_is_unread_and_the_list_is_still_the_list(self):
+        # an app from before the best-view read existed answers 404; a busy one 429; a broken one anything. None of them is "no history".
+        for failure in (appauth.Unavailable('Hence answered 404'), appauth.Refused(404, 'not_found', 'Not found.'), appauth.Busy('9'),
+                        appauth.Refused(409, 'not_ready', 'This thesis is still being built.'), {'return_pct': 5}, 'text'):
+            got = self.value('list_my_theses', {}, App({BASE + '/theses': self.page(), BASE + '/theses/%s/best-view' % T1: failure}))
+            card = got['theses'][0]
+            self.assertEqual((card['title'], card['best_history'], card.get('best_history_unread')), ('Overbuilt', None, True), repr(failure))
+            self.assertIn('could not be read', got['history_note'])
+        # the thesis has no view that counts: that IS an answer, with no figure and no "unread"
+        got = self.value('list_my_theses', {}, App({BASE + '/theses': self.page(), BASE + '/theses/%s/best-view' % T1: {'thesis_id': T1, 'version': 2, 'best': None}}))
+        self.assertEqual((got['theses'][0]['best_history'], got['theses'][0].get('best_history_unread')), (None, None))
+        self.assertNotIn('could not be read', got['history_note'])
 
     def test_a_short_page_says_it_is_short(self):
         got = self.value('list_my_theses', {}, App({BASE + '/theses': self.page(total=5, unread=2)}))
@@ -158,12 +196,41 @@ class MyThesis(Case):
     def test_one_thesis_with_its_price_history(self):
         app = App({BASE + '/theses/' + T1: DETAIL, BASE + '/theses/%s/performance' % T1: PERF})
         got = self.value('get_my_thesis', {'thesis_id': T1.upper(), 'period_days': 30}, app)
-        self.assertEqual([r[1:] for r in app.read], [(BASE + '/theses/' + T1, {}), (BASE + '/theses/%s/performance' % T1, {'days': 30})])
+        self.assertEqual([r[1:] for r in app.read], [(BASE + '/theses/' + T1, {}), (BASE + '/theses/%s/performance' % T1, {'days': 30, 'curve': 1})])
         self.assertEqual((got['title'], got['invalidation'], got['yours'], got['visibility'], got['cash_weight_pct']), ('Overbuilt', 'i', True, 'private', 40))
         self.assertEqual(got['holdings'][0]['symbol'], 'xyz:NVDA')
         self.assertEqual([v['version'] for v in got['versions']], [1, 2])
         self.assertEqual((got['performance']['return_pct'], got['performance']['latest']['delayed_holdings']), (-6.86, 2))
         self.assertNotIn('performance_unavailable', got)
+
+    def test_the_line_is_asked_for_and_drawn_only_from_what_hence_sent(self):
+        # 2026-11-30: a person's OWN thesis showed three figures and no chart, because this read carried no line.
+        line = [{'date': '2026-08-15', 'value': 100.0, 'benchmark': 100.0}, {'date': '2026-11-12', 'value': 93.14, 'benchmark': 113.3}]
+        app = App({BASE + '/theses/' + T1: DETAIL, BASE + '/theses/%s/performance' % T1: dict(PERF, curve=line)})
+        result = self.call('get_my_thesis', {'thesis_id': T1, 'period_days': 90, 'basket': 'paper'}, app)
+        got = result['structuredContent']
+        self.assertEqual(app.asked(BASE + '/theses/%s/performance' % T1), [{'days': 90, 'basket': 'paper', 'curve': 1}])
+        self.assertEqual(got[shape.CARD_ONLY], {'curve': {'dates': ['2026-08-15', '2026-11-12'], 'basket': [100.0, 93.14], 'benchmark': [100.0, 113.3]}})
+        self.assertEqual((got['performance']['period_days'], got['performance']['basket']), (90, 'paper'))
+        self.assertNotIn('"curve"', result['content'][0]['text'])            # the points are the card's: a model is not charged for them
+        self.assertNotIn(shape.CARD_ONLY, json.loads(result['content'][0]['text']))
+        # no line sent, no line drawn: the figures stand alone and nothing is made up
+        app = App({BASE + '/theses/' + T1: DETAIL, BASE + '/theses/%s/performance' % T1: PERF})
+        self.assertNotIn(shape.CARD_ONLY, self.value('get_my_thesis', {'thesis_id': T1}, app))
+
+    def test_a_hence_app_that_does_not_know_the_line_still_gives_the_figures(self):
+        # the word is refused (400), not the read: ask again as before. Any other refusal is Hence's own answer and is not retried.
+        def older(query):
+            return appauth.Refused(400, 'invalid_request', 'curve is not something this read takes') if 'curve' in query else PERF
+        app = App({BASE + '/theses/' + T1: DETAIL, BASE + '/theses/%s/performance' % T1: older})
+        got = self.value('get_my_thesis', {'thesis_id': T1, 'period_days': 30}, app)
+        self.assertEqual(app.asked(BASE + '/theses/%s/performance' % T1), [{'days': 30, 'curve': 1}, {'days': 30}])
+        self.assertEqual(got['performance']['return_pct'], -6.86)
+        self.assertNotIn(shape.CARD_ONLY, got)
+        app = App({BASE + '/theses/' + T1: DETAIL, BASE + '/theses/%s/performance' % T1: appauth.Refused(422, 'no_history', 'No price history yet.')})
+        got = self.value('get_my_thesis', {'thesis_id': T1}, app)
+        self.assertEqual(len(app.asked(BASE + '/theses/%s/performance' % T1)), 1)
+        self.assertIn('No price history yet.', got['performance_unavailable'])
 
     def test_no_price_history_is_said_not_left_out(self):
         for failure, said in ((appauth.Refused(422, 'no_history', 'No price history yet.'), 'No price history yet.'),
