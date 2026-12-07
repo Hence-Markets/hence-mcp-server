@@ -84,7 +84,12 @@ class ReadOnlyByConstruction(unittest.TestCase):
             code = f.read()
         calls = re.findall(r"self\._call\(([^)]*)\)", code)
         # asking who a token is; SENDING a thesis the agent wrote (two paths, below); reading
-        self.assertEqual(calls, ["'POST', INTROSPECT, '', body", "'POST', path, grant, body", "'GET', target, grant, None"])
+        # ... and (2026-12-07, agent wallets) the six fixed paths of an agent's own wallet, under one name with a fixed list of
+        # endings (tests/test_agent_wallets.py): requests the agent's key signs, built by the app and carried here untouched
+        self.assertEqual(calls, ["'POST', INTROSPECT, '', body", "'POST', path, grant, body", "'POST', path, grant, body",
+                                 "'GET', target, grant, None"])
+        self.assertEqual((appauth.WALLET_PATH, appauth.WALLET_OPS), ('/api/agents/v1/wallet', ('read', 'create', 'trading', 'trading-off', 'send', 'submit')))
+        self.assertIn("if op not in WALLET_OPS:\n            raise ValueError", code)
         # The one thing this server sends under a person's connection is a thesis the agent
         # wrote, to be checked or to be put in their library as a private DRAFT. Neither path
         # creates a thesis, publishes one or touches money. A third path here is a decision.

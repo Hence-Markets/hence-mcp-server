@@ -25,6 +25,10 @@
     hence trade limits               whether agent trading is on, within what limits, and what was placed
     hence trade place perp:BTC long 200     place a REAL order now with your money, within your limits (agent trading)
     hence trade close perp:BTC [100]        reduce (or close all of) a position now (agent trading)
+    hence wallet                     this agent's own wallet: its address, what it holds, whether it trades
+    hence wallet create              make one: a Hyperliquid account only this agent trades, holding only what is sent to it
+    hence wallet trade --max-order 50 --daily 200   turn its trading on, within limits you choose (--off turns it off)
+    hence wallet send 25             send money from it back to your own Hence wallet (shows the address, then asks)
     hence tools                      everything the server offers right now
     hence call <tool> --arg k=v      any tool, including ones newer than this release
 
@@ -41,7 +45,7 @@ import re
 import secrets
 import sys
 
-from . import VERSION, auth, render
+from . import VERSION, auth, render, wallet
 from .client import DEFAULT_SERVER, Client, CliError, SignInNeeded, ToolFailed, check_server
 from .store import Store
 
@@ -175,6 +179,24 @@ def _parser():
     tclose.add_argument('--note', help='why, in a sentence or two; shown in Hence beside the order')
     tclose.add_argument('--id', dest='client_id', metavar='CLIENT_ID', help=retry)
     tclose.add_argument('--yes', action='store_true', help='do not ask before placing it')
+
+    own = sub.add_parser('wallet', help="this agent's own wallet: a Hyperliquid account it trades instead of yours (needs hence login)",
+                         parents=[common])
+    wsub = own.add_subparsers(dest='what', metavar='create|trade|send')
+    wsub.add_parser('create', help='make the wallet, and the key on this machine that owns it', parents=[common])
+    wtrade = wsub.add_parser('trade', help="turn the wallet's trading on within limits you choose, or off", parents=[common])
+    wtrade.add_argument('--off', action='store_true', help='turn trading off: Hence destroys the trading key')
+    wtrade.add_argument('--max-order', type=float, metavar='USD', help="the largest order, as a position's value in US dollars")
+    wtrade.add_argument('--daily', type=float, metavar='USD', help='the total opened in a rolling 24 hours')
+    wtrade.add_argument('--leverage', type=int, default=3, help='the highest leverage (default 3)')
+    wtrade.add_argument('--slippage', type=float, default=1, metavar='PCT', help='the most an order may pay past the market price, in percent (default 1)')
+    wtrade.add_argument('--days', type=int, default=7, help='how many days trading stays on (default 7)')
+    wtrade.add_argument('--yes', action='store_true', help='do not ask before turning it on')
+    wsend = wsub.add_parser('send', help='send money from the wallet back to your own Hence wallet', parents=[common])
+    wsend.add_argument('amount', help='US dollars, to the cent')
+    wsend.add_argument('--to', help='where it goes: the address of one of your Hence wallets, in full (needed with --yes), or its short '
+                                    'tag (0x12ab-cd34) to pick one when you have several')
+    wsend.add_argument('--yes', action='store_true', help='do not ask before sending')
 
     call = sub.add_parser('call', help='call any tool by name', parents=[common])
     call.add_argument('tool')
@@ -349,6 +371,148 @@ def _place(ns, server, store, sender, out, err, stdin, confirm):
     return 0 if order.get('status') in ('filled', 'partly_filled') else 1
 
 
+TRADING_ON_CHECKS = 3         # after the approvals are sent: how many times the wallet is read for "trading is on"
+TRADING_ON_EVERY_S = 2
+
+
+def _wallet(ns, server, store, sender, out, err, stdin, confirm, clock, keys, sleep):
+    """`hence wallet ...`: this agent's own wallet. The key that owns it is made and kept on this machine
+    (wallet.Keys); every request Hence builds for it is read here before the key signs it (wallet.read)."""
+    import time as _time
+    keys = keys or wallet.Keys(os.path.join(os.path.dirname(store.path), wallet.KEY_FILE))
+    now_ms = lambda: int((clock or _time.time)() * 1000)
+    call = lambda tool, args: _call_signed_in(server, tool, args, store, sender)
+
+    def sign_and_send(public, request, said):
+        """One request, already read: signed, sent, and what happened to it. `said`: what it does, for stderr."""
+        print(said, file=err)
+        return call('sign_agent_wallet_request', {'public_key': public, 'action_id': request['action_id'],
+                                                  'signature': wallet.authorize(key, request['request'])})
+
+    if ns.what == 'create':
+        key, made = keys.make(server)
+        if made:
+            print('A key for this wallet was made and kept in %s.' % keys.path, file=err)
+        answer = call('create_agent_wallet', {'public_key': wallet.p256.public_key(key)})
+        if keys.get(server) != key:
+            # Two `hence wallet create` at the same moment, and the other one's key is the one in the file. The
+            # wallet just made answers to a key this terminal did not keep: it is not shown as this agent's wallet.
+            raise CliError('The wallet key in %s changed while this wallet was being made (another `hence wallet create` ran at the '
+                           'same moment). The wallet just made is NOT the one this terminal holds the key for: do not send money '
+                           'to it. `hence wallet` shows the wallet this terminal does hold.' % keys.path)
+        print(render.show('get_agent_wallet', answer, as_json=ns.json), file=out)
+        if answer.get('status') == 'ready':
+            print('This wallet is owned by the key in %s and by your Hence account. Keep that file: with it gone, the money in the '
+                  'wallet can be reached only by you, through Hence.' % keys.path, file=err)
+        return 0 if answer.get('status') == 'ready' else 1
+    key = keys.get(server)
+    if key is None:
+        if ns.what in ('trade', 'send'):
+            raise CliError('This terminal has no agent wallet. `hence wallet create` makes one.')
+        print(json.dumps({'status': 'none', 'address': None}) if ns.json else
+              'This terminal has no agent wallet. `hence wallet create` makes one: a Hyperliquid account only this agent trades, '
+              'holding only what is sent to it.', file=out)
+        return 0
+    public = wallet.p256.public_key(key)
+    if ns.what is None:
+        print(render.show('get_agent_wallet', call('get_agent_wallet', {'public_key': public}), as_json=ns.json), file=out)
+        return 0
+    if ns.what == 'trade':
+        if ns.off:
+            answer = call('set_agent_wallet_trading', {'public_key': public, 'on': False})
+            print(render.show('set_agent_wallet_trading', answer, as_json=ns.json), file=out)
+            return 0
+        if ns.max_order is None or ns.daily is None:
+            raise CliError('Say the limits: `hence wallet trade --max-order <dollars> --daily <dollars>` '
+                           '(and optionally --leverage, --slippage, --days). `--off` turns trading off.')
+        limits = {'max_order_usd': _dollars(ns.max_order, 'The largest order'), 'daily_usd': _dollars(ns.daily, 'The daily total'),
+                  'max_leverage': ns.leverage, 'max_slippage_pct': _dollars(ns.slippage, 'The slippage'), 'days': ns.days}
+        if not ns.yes:
+            print('Turn on trading for this agent\'s own wallet: up to %s an order, %s in 24 hours, %dx leverage, %g%% slippage, for %d day%s.'
+                  % (render._exact(ns.max_order), render._exact(ns.daily), ns.leverage, ns.slippage, ns.days, '' if ns.days == 1 else 's'), file=err)
+            ask = confirm or (lambda: (stdin or sys.stdin).isatty() and input(
+                'Hence will place the orders this agent asks for from that wallet, with real money, within these limits. Turn it on? [y/N] '
+            ).strip().lower() in ('y', 'yes'))
+            if not ask():
+                raise CliError('Not turned on. To turn it on without being asked, add --yes.')
+        answer = call('set_agent_wallet_trading', {'public_key': public, 'limits': limits})
+        requests = [r for r in answer.get('requests') or [] if isinstance(r, dict)]
+        if answer.get('ok') is not True or not requests:
+            print(render.show('set_agent_wallet_trading', answer, as_json=ns.json), file=out)
+            return 1
+        # every request is read before ANY is signed: an approval is never given beside one this command would refuse
+        kinds = [r.get('kind') for r in requests]
+        if kinds not in (['approve_key'], ['approve_key', 'approve_fee']):
+            raise wallet.NotSigned('Hence asked this wallet\'s key for something other than approving its trading key and its fee. '
+                                   'Nothing was signed and nothing was sent.')
+        read = [wallet.read(r['kind'], r.get('request'), now_ms()) for r in requests]
+        last = None
+        for request, said in zip(requests, read):
+            # which key and which receiver is Hence's to say; they are printed so the record of what was approved is here
+            last = sign_and_send(public, request,
+                                 'Approving Hence\'s trading key %s for this wallet (it places orders; it cannot send or withdraw).' % said['agent_address']
+                                 if said['kind'] == 'approve_key' else
+                                 'Approving Hence\'s fee of up to %s on this wallet\'s orders (paid to %s).' % (said['rate'], said['builder']))
+            if last.get('status') != 'done':
+                break
+        done = isinstance(last, dict) and last.get('status') == 'done'
+        on = done and last.get('trading') == 'active'
+        if done and not on:
+            # Both approvals were taken. Hence turns trading on when Hyperliquid LISTS them, which can lag the answer by
+            # a moment: the wallet is read a few times (each read asks the venue again) before saying it is not on.
+            for _ in range(TRADING_ON_CHECKS):
+                (sleep or _time.sleep)(TRADING_ON_EVERY_S)
+                try:
+                    on = call('get_agent_wallet', {'public_key': public}).get('trading') == 'active'
+                except SignInNeeded:
+                    raise
+                except CliError:
+                    on = False
+                if on:
+                    last = dict(last, trading='active')
+                    break
+        print(render.show('sign_agent_wallet_request', last, as_json=ns.json), file=out)
+        if not on:
+            print('hence: trading is not on for this wallet%s. `hence wallet` shows where it stands.'
+                  % (' yet: Hyperliquid has not listed the approvals' if done else ''), file=err)
+        return 0 if on else 1
+    if ns.what == 'send':
+        amount = wallet.dollars(ns.amount)
+        to = ns.to.strip().lower() if ns.to else None
+        if to is not None and not (wallet.is_address(to) or wallet.is_tag(to)):
+            raise CliError('--to is one of your Hence wallets: its address in full (0x and 40 characters), or its short tag (0x12ab-cd34).')
+        if ns.yes and not wallet.is_address(to):
+            # Hence says which wallet is the person's, and this command cannot check that. With nobody to show the
+            # address to, it signs a send only for an address its caller gave in full.
+            raise CliError('Nothing was sent. To send without being asked, give the destination in full: `--to <address> --yes`. '
+                           '`hence wallet send %s` without --yes shows the address Hence would send to; check it is your person\'s '
+                           'before using it.' % ns.amount)
+        answer = call('send_from_agent_wallet', dict({'public_key': public, 'amount_usd': int(amount) if amount == int(amount) else float(amount)},
+                                                     **({'to': to} if to else {})))
+        requests = [r for r in answer.get('requests') or [] if isinstance(r, dict)]
+        if answer.get('ok') is not True or len(requests) != 1 or requests[0].get('kind') != 'send':
+            if answer.get('ok') is True:
+                raise wallet.NotSigned('Hence asked this wallet\'s key for something other than the one transfer asked for. '
+                                       'Nothing was signed and nothing was sent.')
+            print(render.show('send_from_agent_wallet', answer, as_json=ns.json), file=out)
+            return 1
+        said = wallet.read('send', requests[0].get('request'), now_ms(), amount=amount, to=to)
+        where = said['destination']                # in full, always: eight characters of an address can be matched by another
+        if not ns.yes:
+            print('Send $%s from this agent\'s wallet to %s.\nHence names that address as your wallet on Hence. This command cannot '
+                  'check whose it is: read it before you answer.' % (said['amount'], where), file=err)
+            ask = confirm or (lambda: (stdin or sys.stdin).isatty() and input(
+                'A transfer cannot be undone. Send it? [y/N] ').strip().lower() in ('y', 'yes'))
+            if not ask():
+                raise CliError('Not sent. To send without being asked, once that address is known to be your person\'s: '
+                               '`hence wallet send %s --to %s --yes`.' % (said['amount'], where))
+        result = sign_and_send(public, requests[0], 'Sending $%s to %s.' % (said['amount'], where))
+        print(render.show('sign_agent_wallet_request', result, as_json=ns.json), file=out)
+        return 0 if result.get('status') == 'done' else 1
+    raise CliError('Say `hence wallet`, `hence wallet create`, `hence wallet trade --max-order <dollars> --daily <dollars>`, '
+                   '`hence wallet trade --off` or `hence wallet send <dollars>`.')
+
+
 WAIT_EVERY_S = 60
 WAIT_LIMIT_S = 60 * 60          # research takes 20 to 40 minutes; past an hour, stop watching and say so
 
@@ -387,7 +551,7 @@ def _link_lines(link):
             'The link works for %d more minute%s.' % (minutes, '' if minutes == 1 else 's')]
 
 
-def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, stdin=None, confirm=None, sleep=None, clock=None):
+def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, stdin=None, confirm=None, sleep=None, clock=None, keys=None):
     """The command, with its edges injectable for tests. Returns the exit code."""
     out, err = out or sys.stdout, err or sys.stderr
     parser = _parser()
@@ -484,6 +648,8 @@ def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, st
             state = _follow(server, started['run']['run_id'], store, sender, err, sleep, clock)
             print(render.show('get_thesis_research', state, as_json=ns.json), file=out)
             return 0 if state.get('thesis_id') else 1
+        if ns.command == 'wallet':
+            return _wallet(ns, server, store, sender, out, err, stdin, confirm, clock, keys, sleep)
         if ns.command == 'trade':
             if ns.what == 'limits':
                 print(render.show('get_trading_status', _call_signed_in(server, 'get_trading_status', {}, store, sender), as_json=ns.json), file=out)
@@ -581,6 +747,9 @@ def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, st
             # place_trade" told the person nothing they could act on. A tool the server does not have was never
             # run, so "nothing was placed" is a fact here, not a guess.
             e = CliError('This Hence server does not offer agent trading yet.' + ('' if ns.what == 'limits' else ' Nothing was placed.'))
+        if ns.command == 'wallet' and str(e).startswith('Unknown tool'):
+            # the same for agent wallets: a tool the server does not have was never run
+            e = CliError('This Hence server does not offer agent wallets yet. Nothing was done.')
         print('hence: %s' % e, file=err)
         return e.exit_code
     except CliError as e:

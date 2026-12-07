@@ -922,7 +922,9 @@ class Source(unittest.TestCase):
         return out
 
     def test_standard_library_only(self):
-        allowed = {'argparse', 'base64', 'hashlib', 'hmac', 'http', 'json', 'os', 're', 'secrets', 'sys', 'threading', 'time', 'urllib', 'webbrowser'}
+        # decimal: an amount of money sent from an agent wallet is never a float (hence_cli/wallet.py)
+        allowed = {'argparse', 'base64', 'decimal', 'hashlib', 'hmac', 'http', 'json', 'os', 're', 'secrets', 'sys', 'threading', 'time', 'urllib',
+                   'webbrowser'}
         for name, text in self.files().items():
             for mod in re.findall(r'^\s*(?:import|from)\s+([A-Za-z_][\w]*)', text, re.M):
                 self.assertIn(mod, allowed, '%s imports %s' % (name, mod))

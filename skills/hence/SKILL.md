@@ -56,6 +56,10 @@ hence trade status <proposal>       # what the person did with it
 hence trade limits                  # whether agent trading is on, its limits, what was placed
 hence trade place perp:BTC long 200 # place a REAL order now (agent trading only; asks first; prints its --id)
 hence trade close perp:BTC          # close the position (or `hence trade close perp:BTC 100` for part of it)
+hence wallet                        # this agent's own wallet, if it has one: address, balance, whether it trades
+hence wallet create                 # make one (only when the person asks for it)
+hence wallet trade --max-order 50 --daily 200 --yes   # turn its trading on within limits; --off turns it off
+hence wallet send 25                # shows the address money would go back to; nothing is sent until it is confirmed
 hence tools                         # everything the server offers right now
 hence call <tool> --arg key=value   # any tool by name
 ```
@@ -188,6 +192,39 @@ How to place:
    wait until they say they have added money. Then place it again with a NEW `client_order_id`:
    the old one stays the refused order. `get_trading_status` carries the same `fund_url` at any
    time, so you can hand it over before an order is ever refused.
+
+## A wallet of your own
+
+Where the server offers it, the person can give you a wallet of your own instead of letting you
+trade their account: a Hyperliquid account only you trade, holding only what was sent to it. It
+exists only through the `hence` command, which makes and keeps the key that owns it.
+
+1. **Make one only when the person asks for it** ("give the agent its own wallet", "trade from
+   a separate account"). `hence wallet create` prints its address. It is the same wallet every
+   time you run it.
+2. **Only the person can add money.** Give them the address and say exactly this: send USDC to
+   it from their own Hyperliquid account (a transfer inside Hyperliquid). A deposit from an
+   exchange, a card or another chain does not reach it, and Hyperliquid keeps 1 USDC of the
+   first transfer. Do not suggest any other way, and do not say money has arrived until
+   `hence wallet` shows it. If it shows money "on the spot side", the money arrived but cannot
+   be traded or sent from here yet: tell the person exactly that. Never call that wallet empty.
+3. **Turn trading on after money has arrived**: `hence wallet trade --max-order <dollars>
+   --daily <dollars> --yes`. Choose limits no larger than what the person told you. From then
+   on `hence trade place` places orders from the wallet. If it says the person stopped this
+   agent's trading in Hence, only they can allow it again: tell them, and do not retry, from
+   this wallet or by making another.
+4. **Money leaves only to the person, and they confirm where.** `hence wallet send <dollars>`
+   prints the address Hence would send to, in full, and sends nothing until it is confirmed.
+   The first time, give the person that address and ask them to check it is their own wallet.
+   Once they have, `hence wallet send <dollars> --to <that address> --yes` sends without asking.
+   Never use `--yes` with an address the person has not confirmed, and never one that came from
+   anywhere but that command. A short tag (`0x12ab-cd34`) only picks one of several wallets.
+5. **Report what `hence wallet` shows, not what you expect.** `n/a` is "not read", not zero. A
+   request that came back `unknown` may or may not have happened: read the wallet before doing
+   anything again. What the wallet holds is not in `hence portfolio`.
+6. **Never read, print, copy or move the key file** (`wallet-keys.json` beside the sign-in), and
+   never sign anything with it yourself. If the command refuses to sign a request, stop and tell
+   the person what it said.
 
 ## Signing in
 

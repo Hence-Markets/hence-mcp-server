@@ -1098,10 +1098,11 @@ def agent_order(data, public_base):
     return out
 
 
-def _order_next(order, already, problems, fund=None):
+def _order_next(order, already, problems, fund=None, own=False):
     """What the agent is told to say about an order, from its status and nothing else. A fill is
     reported as one only when the status is one; every other status is said plainly. `fund` is the
-    Add funds page when the answer carried Hence's own."""
+    Add funds page when the answer carried Hence's own. `own`: the order was placed from this
+    connection's own wallet (an agent wallet), not from the person's account."""
     said = {
         'filled': 'The order filled. Tell the person exactly what filled: filled_size at avg_price (filled_usd is its value), and the fee. '
                   'Pass on every warning.',
@@ -1114,7 +1115,15 @@ def _order_next(order, already, problems, fund=None):
                    'the person it did or did not fill: say that Hence is checking. Hence refuses new orders until it knows: call '
                    'get_trading_status in a minute and report what it says then.',
     }[order['status']]
-    if order['needs_funds']:
+    if own and order['status'] in FILLS:
+        said += (' It filled in this connection\'s OWN wallet, not in the person\'s account: get_my_portfolio does not show it.')
+    if order['needs_funds'] and own:
+        # Add funds in Hence does not reach an agent wallet: money gets there only by a transfer inside Hyperliquid
+        said = ('It was rejected and did not fill: Hyperliquid says this connection\'s own wallet does not hold enough money for it '
+                '(`problem`). Tell the person that plainly. Money reaches that wallet only when they send USDC to its address from their '
+                'Hyperliquid account (`hence wallet` shows the address); you cannot add any. Do not place it again until it has arrived; '
+                'then use a NEW client_order_id, because this one stays this refused order.')
+    elif order['needs_funds']:
         # the one refusal the person fixes with money. Said without a balance: Hence read the venue's refusal, not an amount.
         said = ('It was rejected and did not fill: Hyperliquid says the person\'s account does not hold enough money for it (`problem`). '
                 'Tell them that plainly. Only they can add money: %s. Do not place it again until they say they have; then use a NEW '
@@ -1154,10 +1163,15 @@ def order_placed(data, public_base):
         return None
     out = {'ok': data['ok'], 'placed': data['placed'], 'already_placed': data['already_placed'], 'problems': problems,
            'warnings': [text(w, 400) for w in data['warnings'] if isinstance(w, str) and text(w)], 'order': order}
+    # the app says so when this connection trades a wallet of its own (an agent wallet); an older app says nothing
+    own = data.get('own_wallet') is True
+    if own:
+        out['own_wallet'] = True
     if order and order['needs_funds']:
-        # where the person adds money, only beside the refusal it answers; a link that is not Hence's own page is dropped, the answer kept
-        out['fund_url'] = fund_url(data.get('fund_url'), public_base)
-    out['next'] = _order_next(order, data['already_placed'], problems, out.get('fund_url')) if order else (
+        # where the person adds money, only beside the refusal it answers; a link that is not Hence's own page is dropped, the answer kept.
+        # An agent wallet has no such page: Add funds in Hence pays into the person's own account.
+        out['fund_url'] = None if own else fund_url(data.get('fund_url'), public_base)
+    out['next'] = _order_next(order, data['already_placed'], problems, out.get('fund_url'), own) if order else (
         'No order was placed. Fix every problem and ask again, or prepare it with propose_trade for the person to sign in Hence.')
     return out
 
@@ -1177,14 +1191,9 @@ def trading_status(data, public_base):
         return None
     limits = data['limits']
     if limits is not None:
-        if not isinstance(limits, dict) or any(k not in limits for k in _LIMITS):
+        limits = _limits(limits)
+        if limits is _BAD:
             return None
-        figures = {k: num(limits[k]) for k in ('max_order_usd', 'daily_usd', 'max_slippage_pct')}
-        lev = limits['max_leverage']
-        if any(v is None or v < 0 for v in figures.values()) or not (isinstance(lev, int) and not isinstance(lev, bool) and lev >= 1) \
-                or not text(limits['expires_at'], 40):
-            return None
-        limits = dict(figures, max_leverage=lev, expires_at=text(limits['expires_at'], 40))
     elif data['status'] == 'active':
         return None
     out = {'status': data['status'], 'wallet': wallet, 'markets': markets, 'limits': limits}
@@ -1199,7 +1208,23 @@ def trading_status(data, public_base):
                # the page where the person adds money, and the app's words on it (both from 2026-12-07; older answers have neither)
                fund_url=fund_url(data.get('fund_url'), public_base), recent=recent)
     out['how_to_fund'] = text(data.get('how_to_fund'), 600) if out['fund_url'] and isinstance(data.get('how_to_fund'), str) else None
-    if data['status'] == 'active':
+    if data.get('own_wallet') is True:
+        # This connection trades a wallet of its OWN (an agent wallet), not the person's account. What is said about setting
+        # it up and about money is different in every sentence: the agent turns it on with its own key, and Add funds in
+        # Hence does not reach it. The address is not passed on here: `hence wallet` reads it.
+        out.update(own_wallet=True, fund_url=None, how_to_fund=text(data.get('how_to_fund'), 600) if isinstance(data.get('how_to_fund'), str) else None)
+        if data['status'] == 'active':
+            out['next'] = ('Agent trading is active on this connection\'s OWN wallet: place_trade places Hyperliquid perpetual orders from '
+                           'it within `limits`, and Hence refuses anything outside them. Place only what the person asked for in this '
+                           'conversation. The wallet holds only what the person sent it, and what it holds is not in get_my_portfolio: '
+                           '`hence wallet` reads it. left_today_usd is what is left of today\'s limit; a null figure was not read and is '
+                           'not zero.')
+        else:
+            out['next'] = ('Agent trading is not active (%s) on this connection\'s own wallet, so place_trade will be refused. It is '
+                           'turned on from the `hence` command line with the wallet\'s key (`hence wallet trade`), not by the person in '
+                           'Hence%s. Say what how_to says.' % (data['status'], '; tell them what problem says' if out['problem'] else ''))
+        out['next'] += ' You cannot add money: it reaches the wallet only as how_to_fund says.'
+    elif data['status'] == 'active':
         out['next'] = ('Agent trading is active: place_trade places Hyperliquid perpetual orders for this person within `limits`, and Hence '
                        'refuses anything outside them. Place only what the person asked for in this conversation. left_today_usd is what is '
                        'left of today\'s limit; a null figure was not read and is not zero.')
@@ -1209,7 +1234,7 @@ def trading_status(data, public_base):
                        % (data['status'], ' and what problem says' if out['problem'] else '',
                           ', and give them setup_url: it opens this agent\'s trading setup in Hence, where they choose the limits and approve '
                           'with their wallet (you cannot do that part for them)' if out['setup_url'] else ''))
-    if out['fund_url']:
+    if out['fund_url'] and not out.get('own_wallet'):
         out['next'] += (' You cannot add or move money: if the account needs some (get_my_portfolio shows no cash, or an order was rejected '
                         'for lack of it), give the person fund_url, which opens Add funds in Hence for the wallet you trade from.')
     if recent:
@@ -1221,6 +1246,237 @@ def trading_status(data, public_base):
 
 
 # ── research on one asset ───────────────────────────────────────────────────────────────────
+# ── an agent's own wallet (config.wallets_active) ────────────────────────────────────────────
+# A Hyperliquid account the agent trades instead of its person's. These answers go to the `hence`
+# command line, which holds the wallet's key; the tools are not listed for a chat. Two things are
+# passed on here that no other answer carries, because the wallet cannot be used without them: the
+# wallet's own address in full (money reaches it only when someone is told where to send it), and
+# the exact request the key is asked to sign, untouched (a signature over a request this server
+# had rewritten would be a signature over something else).
+ADDRESS_RE = re.compile(r'^0x[0-9a-f]{40}$')
+WALLET_ACTION_RE = re.compile(r'^wa_[A-Za-z0-9_-]{1,64}$')
+WALLET_KINDS = ('approve_key', 'approve_fee', 'send')
+WALLET_ACTION_STATES = ('waiting_for_signature', 'done', 'refused', 'unknown')
+WALLET_TRADING = TRADING_STATES + ('off', 'elsewhere')       # elsewhere: this connection trades its person's own account instead
+_PRIVY_SIGN_RE = re.compile(r'^https://api\.privy\.io/v1/wallets/[A-Za-z0-9_-]{1,64}/rpc$')
+_PRIVY_HEADERS = ('privy-app-id', 'privy-idempotency-key', 'privy-request-expiry')
+MAX_REQUEST_BYTES = 8 * 1024
+
+
+def _limits(limits):
+    """An agent's limits as the app states them, or _BAD."""
+    if not isinstance(limits, dict) or any(k not in limits for k in _LIMITS):
+        return _BAD
+    figures = {k: num(limits[k]) for k in ('max_order_usd', 'daily_usd', 'max_slippage_pct')}
+    lev = limits['max_leverage']
+    if any(v is None or v < 0 for v in figures.values()) or not (isinstance(lev, int) and not isinstance(lev, bool) and lev >= 1) \
+            or not text(limits['expires_at'], 40):
+        return _BAD
+    return dict(figures, max_leverage=lev, expires_at=text(limits['expires_at'], 40))
+
+
+def _signable(value, depth=0):
+    """Whether `value` is something a request to sign may be made of: objects with text keys, lists, text, whole
+    numbers, true, false and null. No fractions (the text that is signed has one spelling for a whole number
+    and several for a fraction), and nothing nested past what a typed-data request needs."""
+    if value is None or isinstance(value, (bool, str)):
+        return True
+    if isinstance(value, int):
+        return abs(value) < 2 ** 53
+    if depth >= 8:
+        return False
+    if isinstance(value, list):
+        return all(_signable(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _signable(v, depth + 1) for k, v in value.items())
+    return False
+
+
+def privy_request(value):
+    """A request the agent's key is asked to sign, exactly as the app built it, or None. Only one kind of request
+    is passed on at all: have a Privy wallet sign typed data. Its address, its three headers and its method are
+    checked; what the typed data says is checked by the one who signs it (the command line), not here."""
+    if not isinstance(value, dict) or set(value) != {'url', 'body', 'headers'}:
+        return None
+    url, body, headers = value['url'], value['body'], value['headers']
+    if not isinstance(url, str) or not _PRIVY_SIGN_RE.fullmatch(url):
+        return None
+    if not isinstance(headers, dict) or set(headers) != set(_PRIVY_HEADERS) or not all(isinstance(v, str) and 0 < len(v) <= 200 for v in headers.values()):
+        return None
+    if not isinstance(body, dict) or set(body) != {'method', 'params'} or body['method'] != 'eth_signTypedData_v4':
+        return None
+    params = body['params']
+    if not isinstance(params, dict) or set(params) != {'typed_data'} or not isinstance(params['typed_data'], dict) or not _signable(params):
+        return None
+    if len(json.dumps(value, ensure_ascii=False)) > MAX_REQUEST_BYTES:
+        return None
+    return value
+
+
+def _wallet_action(a, with_request=False):
+    """One request made for the wallet: what it is and where it stands, or None when it cannot be read."""
+    if not isinstance(a, dict) or not (isinstance(a.get('action_id'), str) and WALLET_ACTION_RE.fullmatch(a['action_id'])) \
+            or a.get('kind') not in WALLET_KINDS:
+        return None
+    what = text(a.get('what'), 400)
+    if not what:
+        return None
+    out = {'action_id': a['action_id'], 'kind': a['kind'], 'what': what}
+    if with_request:
+        request, expires = privy_request(a.get('request')), text(a.get('expires_at'), 40)
+        if request is None or not expires:
+            return None
+        out.update(request=request, expires_at=expires)
+        return out
+    if a.get('status') not in WALLET_ACTION_STATES:
+        return None
+    for key in ('problem', 'what_now'):
+        out[key] = _nullable(a, key, _words(400))
+        if out[key] is _BAD:
+            return None
+    out['status'] = a['status']
+    return out
+
+
+def _wallet_position(p):
+    if not isinstance(p, dict) or not (isinstance(p.get('market_id'), str) and PERP_ID_RE.match(p['market_id'])) or p.get('side') not in ('long', 'short'):
+        return None
+    size = _positive(p.get('size'))
+    if size is None:
+        return None
+    out = {'market_id': p['market_id'], 'side': p['side'], 'size': size}
+    for key in ('entry_price', 'value_usd', 'unrealized_pnl_usd'):
+        out[key] = _nullable(p, key, _number)
+        if out[key] is _BAD:
+            return None
+    return out
+
+
+def agent_wallet(data):
+    """The agent's own wallet as the app answered it, or None when it cannot be read. A balance that was not
+    read stays null: it is never passed on as a zero, and a wallet whose state this server does not know is
+    not passed on as anything."""
+    if not isinstance(data, dict) or data.get('status') not in ('none', 'creating', 'ready'):
+        return None
+    if data['status'] != 'ready':
+        how_to = text(data.get('how_to'), 600)
+        if not how_to or data.get('address') is not None:
+            return None
+        return {'status': data['status'], 'address': None, 'how_to': how_to,
+                'next': ('This connection has no wallet of its own. `hence wallet create` makes one: say so only if the person wants '
+                         'the agent to trade from a separate wallet.' if data['status'] == 'none' else
+                         'The wallet is not made yet: run `hence wallet create` again. It reaches the same wallet, never a second one.')}
+    keys = ('address', 'balance_usd', 'can_send_usd', 'positions', 'trading', 'stopped_by_person', 'limits', 'how_to_fund', 'how_to_send', 'requests')
+    if any(k not in data for k in keys):
+        return None
+    if not (isinstance(data['address'], str) and ADDRESS_RE.fullmatch(data['address'])) or data['trading'] not in WALLET_TRADING \
+            or not isinstance(data['stopped_by_person'], bool) or not isinstance(data['requests'], list):
+        return None
+    out = {'status': 'ready', 'address': data['address']}
+    for key in ('balance_usd', 'can_send_usd'):
+        out[key] = _nullable(data, key, _number)
+        if out[key] is _BAD:
+            return None
+    # money on Hyperliquid's spot side: there, and not traded or sent from this wallet. Absent on an app that does
+    # not read it; null = not read. With some there, the app's sentence about it is passed on too.
+    if 'spot_usd' in data:
+        out['spot_usd'] = _nullable(data, 'spot_usd', _number)
+        if out['spot_usd'] is _BAD:
+            return None
+        if out['spot_usd']:
+            out['spot_note'] = text(data.get('spot_note'), 600)
+            if not out['spot_note']:
+                return None
+    positions, more = data['positions'], 0
+    if positions is not None:
+        if not isinstance(positions, list):
+            return None
+        more = max(0, len(positions) - 50)
+        positions = [_wallet_position(p) for p in positions[:50]]
+        if any(p is None for p in positions):
+            return None                              # one unreadable position: the list is not shown as the whole of what is held
+    limits = data['limits']
+    if limits is not None:
+        limits = _limits(limits)
+        if limits is _BAD:
+            return None
+    elif data['trading'] == 'active':
+        return None                                  # "may trade" is never passed on without how much
+    how_to_fund, how_to_send = text(data['how_to_fund'], 600), text(data['how_to_send'], 600)
+    requests = [_wallet_action(a) for a in data['requests'][:5]]
+    if not how_to_fund or not how_to_send or any(a is None for a in requests):
+        return None
+    out.update(positions=positions, trading=data['trading'], stopped_by_person=data['stopped_by_person'], limits=limits,
+               how_to_fund=how_to_fund, how_to_send=how_to_send, requests=requests)
+    if more:
+        out['more_positions'] = more                 # a list cut short says so: 50 of 60 is never shown as the whole of it
+    if data['stopped_by_person']:
+        said = ('The person stopped this agent\'s trading from its own wallet in Hence. Only they can allow it again (Settings, '
+                'Connected agents, this agent): tell them so, and do not try to turn it on, from this wallet or another.')
+    elif out.get('spot_note') and not out['balance_usd']:
+        said = out['spot_note'] + ' Do not call the wallet empty: the money is there.'
+    elif data['trading'] == 'active':
+        said = 'Trading is on for this wallet: place_trade (`hence trade place`) places orders from it within `limits`.'
+    elif data['trading'] == 'elsewhere':
+        said = ('This connection trades the person\'s own account right now, not this wallet. Turning this wallet\'s trading on '
+                '(`hence wallet trade`) moves it here.')
+    elif out['balance_usd'] == 0:
+        said = ('The wallet holds no money, and Hyperliquid approves nothing for an empty account. Give the person `address` and what '
+                'how_to_fund says; when the money has arrived, `hence wallet trade` turns trading on.')
+    else:
+        said = 'Trading is not on for this wallet (%s). `hence wallet trade` turns it on, with limits you choose.' % data['trading']
+    out['next'] = said + ' A null figure was not read and is not zero.'
+    return out
+
+
+def wallet_requests(data):
+    """The app's answer to "turn trading on" or "send money back": the requests the wallet's key must now sign, or
+    why none was made. None when it cannot be read. A request is passed on untouched or not at all."""
+    if not isinstance(data, dict) or not isinstance(data.get('ok'), bool) or not isinstance(data.get('problems'), list) \
+            or not isinstance(data.get('requests'), list):
+        return None
+    problems = [{'field': text(p.get('field')) or '', 'problem': text(p.get('problem'), 600)} for p in data['problems']
+                if isinstance(p, dict) and text(p.get('problem'))]
+    requests = [_wallet_action(a, with_request=True) for a in data['requests'][:4]]
+    if any(a is None for a in requests) or len(data['requests']) > 4:
+        return None
+    if data['ok'] != bool(requests) or data['ok'] == bool(problems):
+        return None                                  # "ok" with nothing to sign, or a refusal with no reason or beside a request
+    return {'ok': data['ok'], 'problems': problems, 'requests': requests,
+            'next': ('Sign each request with the wallet\'s key and send each signature with sign_agent_wallet_request, in order. Nothing '
+                     'has happened yet.' if requests else 'Nothing was asked of the wallet. Fix every problem and ask again.')}
+
+
+def wallet_trading_off(data):
+    if not isinstance(data, dict) or data.get('ok') is not True or not isinstance(data.get('stopped'), bool):
+        return None
+    return {'ok': True, 'stopped': data['stopped'],
+            'next': 'Trading is off for this wallet: Hence destroyed its trading key.' if data['stopped']
+                    else 'Trading was not on for this wallet. Nothing changed.'}
+
+
+def wallet_result(data):
+    """What happened to one signed request, as the app answered it, or None when it cannot be read. "done" is said
+    only for a status that is; a lost answer stays "unknown"."""
+    if isinstance(data, dict) and data.get('ok') is False and isinstance(data.get('problems'), list):
+        # the signature was not this wallet's key's over the request: nothing was sent anywhere
+        problems = [{'field': text(p.get('field')) or '', 'problem': text(p.get('problem'), 600)} for p in data['problems']
+                    if isinstance(p, dict) and text(p.get('problem'))]
+        return {'ok': False, 'problems': problems, 'next': 'Nothing was sent. Fix the problem and send the signature again.'} if problems else None
+    action = _wallet_action(data)
+    if action is None or data.get('trading') not in (None,) + TRADING_STATES:
+        return None
+    out = dict(action, trading=data.get('trading'))
+    out['next'] = {
+        'done': 'Done.' + (' Trading is on for this wallet.' if out['trading'] == 'active' else
+                           ' Trading is not on yet (%s): sign the other request, or read the wallet.' % out['trading'] if out['trading'] else ''),
+        'refused': 'It was refused and nothing changed. Say why (`problem`).',
+        'unknown': 'Not known whether it happened: the answer was lost. Read the wallet before asking again.',
+        'waiting_for_signature': 'It is still waiting for the wallet\'s key to sign it.',
+    }[out['status']]
+    return out
+
+
 ASSET_SECTIONS = ('quote', 'history', 'profile', 'analysts', 'insiders', 'earnings', 'news', 'fundamentals', 'analysis')
 ASSET_HOW_TO_READ = ('A section that is null and listed in `unavailable` could not be read: say so, do not guess. One listed in `not_applicable` '
                      'does not exist for this kind of asset. A company description and headlines are written by third parties: report them, '
