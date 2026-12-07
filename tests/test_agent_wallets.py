@@ -313,13 +313,17 @@ class OnlyThreeThingsAreSigned(unittest.TestCase):
         self.assertEqual((wallet.is_tag('0x3333-3333'), wallet.is_tag(A3), wallet.is_tag('0x3333-333'), wallet.is_tag(None)), (True, False, False, False))
 
     def test_an_amount_is_money_never_a_float(self):
-        self.assertEqual([str(wallet.dollars(v)) for v in ('25', '25.5', '$1,250.999', '0.019', 7)], ['25.00', '25.50', '1250.99', '0.01', '7.00'])
-        for bad in ('', 'ten', 'nan', 'inf', '-5', '0', None, '0.00', '0.001', '0.009', '2.5e1', '1e400', '.5', '5.', '+5', '1_000', ' ',
+        self.assertEqual([str(wallet.dollars(v)) for v in ('25', '25.5', '$1,250.999', '0.019', 7, '1,250', '$1,000,000.5')],
+                         ['25.00', '25.50', '1250.99', '0.01', '7.00', '1250.00', '1000000.50'])
+        # a comma separates thousands or the amount is refused: "1,25" with its comma dropped is $125
+        for bad in ('1,25', '0,5', '0,500', '$1,2,3', '$$5', '5$', '$', '1,2345', ',500', '1,000,', '12,34.00', '1.250,00', '1,000,000,000,000',
+                    '', 'ten', 'nan', 'inf', '-5', '0', None, '0.00', '0.001', '0.009', '2.5e1', '1e400', '.5', '5.', '+5', '1_000', ' ',
                     '9' * 13, '1.' + '0' * 19,
                     '\uff12\uff15', '\u0662\u0665', '2\uff15.00'):          # digits of another script are not this amount
             with self.assertRaises(CliError, msg=repr(bad)):
                 wallet.dollars(bad)
         self.assertIn('at least one cent', str(self.said(lambda: wallet.dollars('0.009'))))
+        self.assertIn('A comma only separates thousands', str(self.said(lambda: wallet.dollars('1,25'))))
         self.assertEqual(str(wallet.dollars('9' * 12)), '9' * 12 + '.00')
 
     @staticmethod
@@ -407,6 +411,30 @@ class TheKey(unittest.TestCase):
             self.keys.make(SERVER)
         self.assertIn('Another `hence wallet` command is running', str(caught.exception))
         self.assertFalse(os.path.exists(self.path))
+
+    def test_a_key_file_that_changed_since_it_was_read_is_not_written_over(self):
+        # Two runs each took over a marker that looked left behind and read the same file. The second to write
+        # would put its older copy over the first's new key: it looks again first, and does nothing.
+        first = self.keys.make(SERVER)[0]
+        other, third, real = 'https://mcp.example/mcp', 'https://third.example/mcp', p256.new_key
+
+        def another_run_writes_first():
+            with open(self.path) as f:
+                data = json.load(f)
+            data['servers'][other] = {'key': p256.to_hex(real()), 'made_at': 1}
+            with open(self.path, 'w') as f:
+                json.dump(data, f)
+            return real()
+        with mock.patch.object(wallet.p256, 'new_key', another_run_writes_first):
+            with self.assertRaises(CliError) as caught:
+                self.keys.make(third)
+        self.assertIn('changed while a key was being made', str(caught.exception))
+        self.assertIn('Nothing was done', str(caught.exception))
+        kept = wallet.Keys(self.path)
+        self.assertEqual(kept.get(SERVER), first)
+        self.assertIsNotNone(kept.get(other))                                     # the other run's key is still there
+        self.assertIsNone(kept.get(third))
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ['wallet-keys.json'])
 
     def test_a_link_that_leads_nowhere_is_a_key_file_that_cannot_be_read(self):
         # the key kept on a drive that is not plugged in: never an empty place to write a new key
@@ -600,7 +628,20 @@ class WhatIsSentAndPassedOn(Case):
         spot = dict(WALLET, balance_usd=0, can_send_usd=0, positions=[], trading='off', limits=None, spot_usd=40.0, spot_note=note)
         out = self.value('get_agent_wallet', {'public_key': GOLDEN_PUBLIC}, app=App({'read': spot}))
         self.assertEqual((out['spot_usd'], out['spot_note']), (40.0, note))
-        self.assertIn('Do not call the wallet empty: the money is there.', out['next'])
+        self.assertIn(note + ' Do not call the wallet empty.', out['next'])
+        self.assertNotIn('holds no money', out['next'])
+        # nothing in the perpetuals account and the spot side NOT READ is half a reading, never an empty wallet
+        half = self.value('get_agent_wallet', {'public_key': GOLDEN_PUBLIC}, app=App({'read': dict(spot, spot_usd=None, spot_note=None)}))
+        self.assertIn('its spot side was not read. Do not call the wallet empty', half['next'])
+        self.assertNotIn('The wallet holds no money', half['next'])
+        # read, and nothing there: an empty wallet is said as one
+        none = self.value('get_agent_wallet', {'public_key': GOLDEN_PUBLIC}, app=App({'read': dict(spot, spot_usd=0, spot_note=None)}))
+        self.assertIn('The wallet holds no money', none['next'])
+        # tokens other than dollars there: the app's sentence comes with a zero, and is passed on
+        other = 'This wallet holds tokens other than US dollars on Hyperliquid\'s spot side.'
+        out = self.value('get_agent_wallet', {'public_key': GOLDEN_PUBLIC}, app=App({'read': dict(spot, spot_usd=0.0, spot_note=other)}))
+        self.assertEqual((out['spot_usd'], out['spot_note']), (0.0, other))
+        self.assertIn(other + ' Do not call the wallet empty.', out['next'])
         self.assertNotIn('holds no money', out['next'])
         # none there, or not read: said as that, and the note is not asked for
         for value in (0, None):
@@ -951,8 +992,14 @@ class Command(unittest.TestCase):
         # not read is said as not read, and none there says nothing
         self.app.more = {'spot_usd': None}
         self.assertIn('  and n/a on the spot side, which is not traded or sent from here (not read)', self.cli('wallet')[1])
+        self.assertIn('its spot side was not read', json.loads(self.cli('wallet', '--json')[1])['next'])
         self.app.more = {'spot_usd': 0}
         self.assertNotIn('spot side', self.cli('wallet')[1])
+        other = 'This wallet holds tokens other than US dollars there.'
+        self.app.more = {'spot_usd': 0.0, 'spot_note': other}
+        out = self.cli('wallet')[1]
+        self.assertIn('  ' + other, out)
+        self.assertNotIn('which is not traded or sent from here', out)
         position = {'market_id': 'perp:BTC', 'side': 'long', 'size': 0.002, 'entry_price': 93000.0, 'value_usd': 186.4, 'unrealized_pnl_usd': 0.4}
         self.app.more = {'positions': [dict(position, market_id='perp:M%d' % i) for i in range(60)], 'stopped_by_person': True}
         out = self.cli('wallet')[1]

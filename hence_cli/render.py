@@ -585,8 +585,8 @@ def wallet(value):
         # money on Hyperliquid's spot side: not in the figure above, and never left unsaid (unread is n/a)
         out.append('  and %s on the spot side, which is not traded or sent from here%s' % (
             _exact(value.get('spot_usd')), ' (not read)' if value.get('spot_usd') is None else ''))
-        if isinstance(value.get('spot_note'), str) and value['spot_note']:
-            out.append('  ' + value['spot_note'])
+    if isinstance(value.get('spot_note'), str) and value['spot_note']:
+        out.append('  ' + value['spot_note'])          # dollars there, or other tokens there: the app's own sentence
     state = value.get('trading')
     out.append('  trading: %s%s' % ({'off': 'off', 'elsewhere': "off here (this agent trades the person's own account)"}.get(state, text(state)),
                                     '  (STOPPED by the person in Hence: only they can allow it again)' if value.get('stopped_by_person') is True else ''))

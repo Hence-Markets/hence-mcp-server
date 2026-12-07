@@ -54,6 +54,7 @@ _RATE = re.compile(r'^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?%$')
 _AMOUNT = re.compile(r'^(0|[1-9][0-9]{0,11})\.[0-9]{2}$')
 _EXPIRY = re.compile(r'^[1-9][0-9]{0,15}$')
 _TYPED_AMOUNT = re.compile(r'^[0-9]{1,12}(\.[0-9]{1,18})?$')
+_GROUPED_AMOUNT = re.compile(r'^[1-9][0-9]{0,2}(,[0-9]{3}){1,3}(\.[0-9]{1,18})?$')      # 0,500 is not five hundred
 _HEADERS = ('privy-app-id', 'privy-idempotency-key', 'privy-request-expiry')
 _DOMAIN_FIELDS = [{'name': 'name', 'type': 'string'}, {'name': 'version', 'type': 'string'},
                   {'name': 'chainId', 'type': 'uint256'}, {'name': 'verifyingContract', 'type': 'address'}]
@@ -115,6 +116,7 @@ class Keys:
             servers = self._read()
             if server in servers:
                 return p256.from_hex(servers[server]['key']), False
+            before = json.loads(json.dumps(servers))           # what was there, as read: compared again before it is replaced
             servers[server] = {'key': p256.to_hex(p256.new_key()), 'made_at': int(time.time())}
             folder = os.path.dirname(self.path)
             os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -129,7 +131,14 @@ class Keys:
                 # (a hard link fails when the name exists), so two runs that both found no file cannot both
                 # write one: the marker above is taken over when it looks left behind, and two runs can take it
                 # over at once. The loser reads the winner's key below instead of keeping one nobody stored.
+                # A file that IS there is replaced only if it still holds what this run read: another run's
+                # key, written since, is never dropped by writing this run's older copy over it. (Between that
+                # look and the replace there is still an instant; `hence wallet create` checks the key again
+                # after the wallet is made, and shows no wallet for a key that is no longer the one kept.)
                 if there:
+                    if self._read() != before:
+                        raise CliError('The wallet key file %s changed while a key was being made (another `hence wallet` command '
+                                       'wrote to it). Nothing was done; run the command again.' % self.path)
                     os.replace(tmp, self.path)
                 else:
                     try:
@@ -216,8 +225,17 @@ def is_tag(text):
 
 def dollars(text):
     """A typed amount -> Decimal to the cent, rounded down, or a CliError. Never a float: this is money. Plain
-    digits only (25, 25.5, $1,000.00): no exponent, no other script's digits, nothing Decimal would guess at."""
-    spelled = str(text).strip().lstrip('$').replace(',', '')
+    digits only (25, 25.5, $1,000.00): no exponent, no other script's digits, nothing Decimal would guess at.
+    A comma is a thousands separator, in groups of three, or the amount is refused: "1,25" read with its comma
+    dropped is $125, a hundred times what someone who writes decimals with a comma meant."""
+    spelled = str(text).strip()
+    if spelled.startswith('$'):
+        spelled = spelled[1:]
+    if ',' in spelled:
+        if not _GROUPED_AMOUNT.fullmatch(spelled):
+            raise CliError('The amount must be a number of US dollars, like 25 or 25.50. A comma only separates thousands (1,250.00); '
+                           'cents follow a point.')
+        spelled = spelled.replace(',', '')
     if not _TYPED_AMOUNT.fullmatch(spelled):
         raise CliError('The amount must be a number of US dollars, like 25 or 25.50.')
     try:

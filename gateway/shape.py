@@ -1377,16 +1377,19 @@ def agent_wallet(data):
         out[key] = _nullable(data, key, _number)
         if out[key] is _BAD:
             return None
-    # money on Hyperliquid's spot side: there, and not traded or sent from this wallet. Absent on an app that does
-    # not read it; null = not read. With some there, the app's sentence about it is passed on too.
+    # What the wallet holds on Hyperliquid's spot side: there, and not traded or sent from this wallet. Absent on an
+    # app that does not read it; null = not read. The app's sentence about it is passed on when it gives one (it
+    # does for dollars there, and for other tokens there with no dollars), and dollars there are never passed on
+    # without it.
     if 'spot_usd' in data:
         out['spot_usd'] = _nullable(data, 'spot_usd', _number)
         if out['spot_usd'] is _BAD:
             return None
-        if out['spot_usd']:
-            out['spot_note'] = text(data.get('spot_note'), 600)
-            if not out['spot_note']:
-                return None
+        note = text(data.get('spot_note'), 600)
+        if out['spot_usd'] and not note:
+            return None
+        if note:
+            out['spot_note'] = note
     positions, more = data['positions'], 0
     if positions is not None:
         if not isinstance(positions, list):
@@ -1414,12 +1417,16 @@ def agent_wallet(data):
         said = ('The person stopped this agent\'s trading from its own wallet in Hence. Only they can allow it again (Settings, '
                 'Connected agents, this agent): tell them so, and do not try to turn it on, from this wallet or another.')
     elif out.get('spot_note') and not out['balance_usd']:
-        said = out['spot_note'] + ' Do not call the wallet empty: the money is there.'
+        said = out['spot_note'] + ' Do not call the wallet empty.'
     elif data['trading'] == 'active':
         said = 'Trading is on for this wallet: place_trade (`hence trade place`) places orders from it within `limits`.'
     elif data['trading'] == 'elsewhere':
         said = ('This connection trades the person\'s own account right now, not this wallet. Turning this wallet\'s trading on '
                 '(`hence wallet trade`) moves it here.')
+    elif out['balance_usd'] == 0 and 'spot_usd' in out and out['spot_usd'] is None:
+        # half a reading: nothing in the perpetuals account, and the spot side was not read. Not an empty wallet.
+        said = ('The wallet\'s perpetuals account holds no money, and its spot side was not read. Do not call the wallet empty: '
+                'read it again shortly.')
     elif out['balance_usd'] == 0:
         said = ('The wallet holds no money, and Hyperliquid approves nothing for an empty account. Give the person `address` and what '
                 'how_to_fund says; when the money has arrived, `hence wallet trade` turns trading on.')
