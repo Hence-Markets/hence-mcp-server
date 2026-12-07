@@ -20,6 +20,45 @@ def directory():
     return os.path.join(base, 'hence')
 
 
+class _OnlyOne:
+    """One process at a time, for a step two runs of this command must never take together:
+    asking Hence about a sign-in link (asked about twice, Hence closes the connection the first
+    answer made). A marker file beside the credentials, made so that only one process can make
+    it, removed when the step ends. One left by a run that died is taken over after
+    `stale_after` seconds of real time (the step itself is one request, half a minute at most)."""
+
+    def __init__(self, path, stale_after):
+        self.path, self.stale_after, self.mine = path, stale_after, False
+
+    def __enter__(self):
+        for _ in range(2):
+            try:
+                os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+                os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                self.mine = True
+                break
+            except FileExistsError:
+                try:
+                    if time.time() - os.stat(self.path).st_mtime <= self.stale_after:
+                        break                          # another run holds it: not this run's turn
+                    os.unlink(self.path)               # left behind: take it over on the second pass
+                except OSError:
+                    break
+            except OSError:
+                # no marker can be made here at all: go on without the guard rather than never ask
+                self.mine, self.path = True, None
+                break
+        return self.mine
+
+    def __exit__(self, *exc):
+        if self.mine and self.path:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+        return False
+
+
 class Store:
     def __init__(self, path=None, clock=time.time):
         self.path = path or os.path.join(directory(), FILE)
@@ -52,6 +91,11 @@ class Store:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
+    def only_one(self, what, stale_after=120):
+        """`with store.only_one('link') as mine:` gives True to one process at a time, False to
+        any other that asks meanwhile. See _OnlyOne."""
+        return _OnlyOne('%s.%s.lock' % (self.path, what), stale_after)
+
     def get(self, server):
         entry = self._read().get(server)
         return dict(entry) if isinstance(entry, dict) else {}
@@ -69,7 +113,7 @@ class Store:
         entry = dict(servers.get(server) or {})
         if not entry:
             return
-        for k in ('access_token', 'refresh_token', 'expires_at', 'scope'):
+        for k in ('access_token', 'refresh_token', 'expires_at', 'scope', 'link'):       # `link`: a sign-in link still waiting
             entry.pop(k, None)
         servers[server] = entry
         self._write(servers)

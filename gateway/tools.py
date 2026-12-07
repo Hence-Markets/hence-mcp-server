@@ -1302,7 +1302,8 @@ TRADING_TOOLS = [
           'connection in Hence (`status`), the markets it covers, the limits they set (per order, per day, leverage, slippage, until '
           'when), how much of today\'s limit is used and left, and your recent orders with what filled. If `status` is not "active", '
           'place_trade will be refused: tell the person what `how_to` says, and use propose_trade instead. A null figure was not read: '
-          'it is not zero.',
+          'it is not zero. You cannot add or move money: when the account needs some, give the person `fund_url`, which opens Add funds '
+          'in Hence.',
           TRADING_STATUS, get_trading_status, scope='trades:place', unread='Agent trading was not read.'),
     _tool('place_trade', 'Place a trade for the person',
           'Places a REAL order with the person\'s money, immediately: a Hyperliquid perpetual, placed by Hence with no review step and '
@@ -1313,7 +1314,8 @@ TRADING_TOOLS = [
           'client_order_id, and reuse it if you ask again: the same id reaches the same order, never a second one. `size_usd` is the '
           'position\'s value, not the margin; `close` reduces the existing position instead of opening one. Report the result exactly as '
           'returned: the status, filled_size and avg_price. If the status is not "filled" or "partly_filled", say plainly that it did not '
-          'fill, or for "unknown" that Hence does not know yet. Pass on every warning.',
+          'fill, or for "unknown" that Hence does not know yet. Pass on every warning. If it was rejected because the account does not '
+          'hold enough money (`order.needs_funds`), give the person `fund_url` and wait for them: only they can add money.',
           PLACE_TRADE, place_trade, scope='trades:place', writes=True, destructive=True,
           unread='Hence did not confirm the order. Ask again with the same client_order_id: it reaches the same order, never a second one.'),
 ]

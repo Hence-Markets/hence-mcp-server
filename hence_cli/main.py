@@ -6,6 +6,7 @@
     hence markets <words>            what can be traded on Hence, and where
     hence asset <market id|ticker>   research on one asset: price, history, analysts, insiders, earnings, news
     hence login | logout | whoami    connect this terminal to your Hence account
+    hence login --link               the same with no browser here: a link to open on any device
     hence my theses                  your own theses, private ones included
     hence my thesis <id or link>     one of them in full
     hence portfolio                  your open positions and trading results
@@ -110,7 +111,11 @@ def _parser():
         if name == 'save':
             one_draft.add_argument('--yes', action='store_true', help='do not ask before saving')
 
-    sub.add_parser('login', help='connect this terminal to your Hence account', parents=[common])
+    login = sub.add_parser('login', help='connect this terminal to your Hence account', parents=[common])
+    login.add_argument('--link', action='store_true',
+                       help='no browser on this machine: get a link and a short code to open on any device, and wait for the answer')
+    login.add_argument('--no-wait', action='store_true',
+                       help='with --link: print the link and return; run `hence login --link` again to finish once it is allowed')
     sub.add_parser('logout', help='disconnect this terminal', parents=[common])
     sub.add_parser('whoami', help='the Hence account this terminal is connected to', parents=[common])
     sub.add_parser('tools', help='everything the server offers right now', parents=[common])
@@ -371,6 +376,17 @@ def _follow(server, run_id, store, sender, err, sleep, clock):
         sleep(WAIT_EVERY_S)
 
 
+def _link_lines(link):
+    """A sign-in link, in words for the person who has to open it."""
+    minutes = max(1, link['expires_in'] // 60)
+    # a new link made because the earlier one stopped waiting: said first, or the person keeps trying the dead code
+    fresh = ['The earlier sign-in link is no longer waiting. This is a new one, with a new code.'] if link.get('earlier_ended') else []
+    return fresh + ['Open this link on any device and sign in to Hence:', '  ' + link['url'],
+            ('Hence will show the code %s. Press Allow only if it matches.' if link['code'] in link['url']
+             else 'Enter the code %s when Hence asks for it, and press Allow only if Hence shows the same one.') % link['code'],
+            'The link works for %d more minute%s.' % (minutes, '' if minutes == 1 else 's')]
+
+
 def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, stdin=None, confirm=None, sleep=None, clock=None):
     """The command, with its edges injectable for tests. Returns the exit code."""
     out, err = out or sys.stdout, err or sys.stderr
@@ -388,9 +404,34 @@ def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, st
     try:
         server = check_server(ns.server or os.environ.get('HENCE_MCP_URL') or DEFAULT_SERVER)
         if ns.command == 'login':
+            connected = 'Connected.%s Disconnect any time with `hence logout`, or in Hence under Settings.'
+            if ns.no_wait and not ns.link:
+                raise CliError('--no-wait goes with --link.')
+            if ns.link:
+                import time as _time
+                timing = {'clock': clock or _time.time}
+                link = auth.start_link(server, store, **kw, **timing)
+                scope = None
+                # a link made a moment ago has no answer yet; one from an earlier run may: look once before showing it again
+                if link['resumed'] or not ns.no_wait:
+                    if not ns.no_wait:
+                        for line in _link_lines(link) + ['Waiting for your answer here.']:
+                            print(line, file=err)
+                    scope = auth.finish_link(server, store, sleep=sleep or _time.sleep, wait=not ns.no_wait, **kw, **timing)
+                if scope is None:
+                    # `new`: this run made the link (false: the one already waiting). `earlier_link_ended`: it replaced one
+                    # that stopped waiting, so a code the person was given before is dead. Exit 0 either way: the command did
+                    # what it was asked; `status` says whether anything is connected.
+                    waiting = {'status': 'waiting', 'url': link['url'], 'code': link['code'], 'expires_in': link['expires_in'],
+                               'new': not link['resumed'], 'earlier_link_ended': link['earlier_ended']}
+                    print(json.dumps(waiting) if ns.json else '\n'.join(
+                        _link_lines(link) + ['When it is allowed, run `hence login --link` to finish. Nothing is connected until then.']), file=out)
+                    return 0
+                print(json.dumps({'status': 'connected', 'scope': scope}) if ns.json else connected % (' This terminal may: %s.' % scope if scope else ''), file=out)
+                return 0
             extra = {'open_browser': open_browser} if open_browser else {}
             scope = auth.login(server, store, say=lambda line: print(line, file=err), **kw, **extra)
-            print('Connected.%s Disconnect any time with `hence logout`, or in Hence under Settings.' % (' This terminal may: %s.' % scope if scope else ''), file=out)
+            print(connected % (' This terminal may: %s.' % scope if scope else ''), file=out)
             return 0
         if ns.command == 'logout':
             had = bool(store.get(server).get('access_token') or store.get(server).get('refresh_token'))
@@ -534,6 +575,14 @@ def run(argv, out=None, err=None, store=None, sender=None, open_browser=None, st
             raise
         print(render.show(tool, value, as_json=ns.json), file=out)
         return 0
+    except ToolFailed as e:
+        if ns.command == 'trade' and getattr(ns, 'what', None) in ('limits', 'place', 'close') and str(e).startswith('Unknown tool'):
+            # The server does not offer agent trading at all (its own switch is off). Its raw "Unknown tool:
+            # place_trade" told the person nothing they could act on. A tool the server does not have was never
+            # run, so "nothing was placed" is a fact here, not a guess.
+            e = CliError('This Hence server does not offer agent trading yet.' + ('' if ns.what == 'limits' else ' Nothing was placed.'))
+        print('hence: %s' % e, file=err)
+        return e.exit_code
     except CliError as e:
         print('hence: %s' % e, file=err)
         return e.exit_code

@@ -999,6 +999,22 @@ def setup_url(value, public_base):
     if not isinstance(value, str) or not value.startswith(public_base):
         return None
     return value if _SETUP_PATH_RE.fullmatch(value[len(public_base):]) else None     # fullmatch: `$` alone lets a trailing newline through
+
+
+# Money (2026-12-07). An agent trades the person's own account and no permission here moves money in or
+# out of it, so the one thing an agent can do about an empty account is hand the person the page where
+# they add some. The app names that page (fund_url): Add funds in Hence, for the wallet this agent trades
+# from, which the link names by a short tag only (a whole address never reaches a model through these tools).
+_FUND_PATH_RE = re.compile(r'^/#/portfolio\?fund=perps(?:&wallet=0x[0-9a-f]{4}-[0-9a-f]{4})?$')
+
+
+def fund_url(value, public_base):
+    """The page where the person adds money to the account this agent trades from, as the app named it,
+    or None. Passed on only as exactly that page on the app's own address, for the same reason as
+    setup_url: a link an agent hands a person about their money must be Hence's, whatever the answer carried."""
+    if not isinstance(value, str) or not value.startswith(public_base):
+        return None
+    return value if _FUND_PATH_RE.fullmatch(value[len(public_base):]) else None
 _ORDER = ('order_id', 'market_id', 'market', 'side', 'close', 'size_usd', 'leverage', 'status', 'filled_size', 'avg_price', 'filled_usd',
           'venue_order_id', 'fee', 'problem', 'note', 'placed_at', 'what_now')
 _LIMITS = ('max_order_usd', 'daily_usd', 'max_leverage', 'max_slippage_pct', 'expires_at')
@@ -1074,14 +1090,18 @@ def agent_order(data, public_base):
     elif out['avg_price'] is not None or any(out[k] not in (None, 0) for k in ('filled_size', 'filled_usd')):
         return None                                  # "did not fill" (or "not known") beside a fill size is a contradiction: neither is trusted
     out.update(placed_at=placed_at, what_now=what_now,
+               # the venue refused it for lack of money, as the app read it from the venue's own words (from 2026-12-07; an
+               # older answer says nothing and is read as "no"). Only a refusal can need money: beside any other status it is not passed on.
+               needs_funds=data.get('needs_funds') is True and status == 'rejected',
                # where this market is in Hence, made the way search_markets makes it (the card draws the market's logo from Hence's address)
                market_url=perp_url(public_base, data['market_id'][5:]))
     return out
 
 
-def _order_next(order, already, problems):
+def _order_next(order, already, problems, fund=None):
     """What the agent is told to say about an order, from its status and nothing else. A fill is
-    reported as one only when the status is one; every other status is said plainly."""
+    reported as one only when the status is one; every other status is said plainly. `fund` is the
+    Add funds page when the answer carried Hence's own."""
     said = {
         'filled': 'The order filled. Tell the person exactly what filled: filled_size at avg_price (filled_usd is its value), and the fee. '
                   'Pass on every warning.',
@@ -1094,6 +1114,13 @@ def _order_next(order, already, problems):
                    'the person it did or did not fill: say that Hence is checking. Hence refuses new orders until it knows: call '
                    'get_trading_status in a minute and report what it says then.',
     }[order['status']]
+    if order['needs_funds']:
+        # the one refusal the person fixes with money. Said without a balance: Hence read the venue's refusal, not an amount.
+        said = ('It was rejected and did not fill: Hyperliquid says the person\'s account does not hold enough money for it (`problem`). '
+                'Tell them that plainly. Only they can add money: %s. Do not place it again until they say they have; then use a NEW '
+                'client_order_id, because this one stays this refused order.'
+                % ('give them fund_url, which opens Add funds in Hence for the wallet you trade from' if fund
+                   else 'in Hence they open the Wallet and choose Add funds'))
     if already:
         said = 'This client_order_id was used before: this is that same order, not a new one. ' + said
     if problems:
@@ -1127,7 +1154,10 @@ def order_placed(data, public_base):
         return None
     out = {'ok': data['ok'], 'placed': data['placed'], 'already_placed': data['already_placed'], 'problems': problems,
            'warnings': [text(w, 400) for w in data['warnings'] if isinstance(w, str) and text(w)], 'order': order}
-    out['next'] = _order_next(order, data['already_placed'], problems) if order else (
+    if order and order['needs_funds']:
+        # where the person adds money, only beside the refusal it answers; a link that is not Hence's own page is dropped, the answer kept
+        out['fund_url'] = fund_url(data.get('fund_url'), public_base)
+    out['next'] = _order_next(order, data['already_placed'], problems, out.get('fund_url')) if order else (
         'No order was placed. Fix every problem and ask again, or prepare it with propose_trade for the person to sign in Hence.')
     return out
 
@@ -1165,7 +1195,10 @@ def trading_status(data, public_base):
     recent = [agent_order(o, public_base) for o in data['recent'][:10]]
     if any(o is None for o in recent):
         return None                                  # one unreadable order: the list is not shown as the whole of what was done
-    out.update(how_to=how_to, setup_url=setup_url(data.get('setup_url'), public_base), recent=recent)
+    out.update(how_to=how_to, setup_url=setup_url(data.get('setup_url'), public_base),
+               # the page where the person adds money, and the app's words on it (both from 2026-12-07; older answers have neither)
+               fund_url=fund_url(data.get('fund_url'), public_base), recent=recent)
+    out['how_to_fund'] = text(data.get('how_to_fund'), 600) if out['fund_url'] and isinstance(data.get('how_to_fund'), str) else None
     if data['status'] == 'active':
         out['next'] = ('Agent trading is active: place_trade places Hyperliquid perpetual orders for this person within `limits`, and Hence '
                        'refuses anything outside them. Place only what the person asked for in this conversation. left_today_usd is what is '
@@ -1176,6 +1209,9 @@ def trading_status(data, public_base):
                        % (data['status'], ' and what problem says' if out['problem'] else '',
                           ', and give them setup_url: it opens this agent\'s trading setup in Hence, where they choose the limits and approve '
                           'with their wallet (you cannot do that part for them)' if out['setup_url'] else ''))
+    if out['fund_url']:
+        out['next'] += (' You cannot add or move money: if the account needs some (get_my_portfolio shows no cash, or an order was rejected '
+                        'for lack of it), give the person fund_url, which opens Add funds in Hence for the wallet you trade from.')
     if recent:
         out['next'] += (' In `recent`, only "filled" and "partly_filled" are fills; "unknown" means Hence is still finding out, and is not a fill.')
     if any(o['status'] == 'unknown' for o in recent):

@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 import unittest
 import unittest.mock
 import urllib.parse
@@ -88,6 +89,13 @@ class Hence:
         self.meta_resource = SERVER
         self.meta_issuer = ISSUER
         self.token_endpoint = ISSUER + '/api/oauth/token'
+        # sign-in by link: off unless a test turns it on, as on a server that does not offer it
+        self.links = False
+        self.link_answer = {'device_code': 'hdc_device', 'user_code': 'BCDF-GHJK', 'verification_uri': ISSUER + '/oauth/link',
+                            'verification_uri_complete': ISSUER + '/oauth/link?code=BCDF-GHJK', 'expires_in': 900, 'interval': 5}
+        self.link_status = 200                # what asking for a link answers with
+        self.link_polls = []                  # what the token endpoint answers each time the link is asked about, in order
+        self.link_asked = []                  # every device code the token endpoint was asked about
 
     def __call__(self, url, method, headers, body, timeout):
         self.requests.append((method, url, dict(headers), body))
@@ -99,10 +107,19 @@ class Hence:
                 return 404, b'', {}
             return self._json(200, {'resource': self.meta_resource, 'authorization_servers': [ISSUER], 'scopes_supported': ['account:read']})
         if u.path == '/.well-known/oauth-authorization-server':
-            return self._json(200, {'issuer': self.meta_issuer, 'authorization_endpoint': ISSUER + '/oauth/authorize',
-                                    'token_endpoint': self.token_endpoint, 'registration_endpoint': ISSUER + '/api/oauth/register',
-                                    'revocation_endpoint': ISSUER + '/api/oauth/revoke', 'code_challenge_methods_supported': ['S256'],
-                                    'authorization_response_iss_parameter_supported': True})
+            doc = {'issuer': self.meta_issuer, 'authorization_endpoint': ISSUER + '/oauth/authorize',
+                   'token_endpoint': self.token_endpoint, 'registration_endpoint': ISSUER + '/api/oauth/register',
+                   'revocation_endpoint': ISSUER + '/api/oauth/revoke', 'code_challenge_methods_supported': ['S256'],
+                   'authorization_response_iss_parameter_supported': True}
+            if self.links:
+                doc['device_authorization_endpoint'] = self.links if isinstance(self.links, str) else ISSUER + '/api/oauth/device_authorization'
+            return self._json(200, doc)
+        if u.path == '/api/oauth/device_authorization':
+            if self.link_answer is None:
+                return 404, b'', {}
+            if self.link_status != 200:
+                return self._json(self.link_status, {'error': 'slow_down'})
+            return self._json(200, self.link_answer)
         if u.path == '/api/oauth/register':
             return self._json(201, {'client_id': 'hc_cli'})
         if u.path == '/api/oauth/revoke':
@@ -110,6 +127,16 @@ class Hence:
             return self._json(200, {})
         if u.path == '/api/oauth/token':
             f = dict(urllib.parse.parse_qsl(body.decode()))
+            if f.get('grant_type') == 'urn:ietf:params:oauth:grant-type:device_code':
+                self.link_asked.append((f.get('device_code'), f.get('client_id')))
+                said = self.link_polls.pop(0) if self.link_polls else 'authorization_pending'
+                if isinstance(said, BaseException):
+                    raise said
+                if said == 'ok':
+                    return self._json(200, {'access_token': 'hat_first', 'refresh_token': 'hrt_first', 'expires_in': 3600, 'scope': 'account:read'})
+                if isinstance(said, int):
+                    return self._json(said, {'error': 'temporarily_unavailable'})
+                return self._json(400, {'error': said})
             if f.get('grant_type') == 'authorization_code':
                 challenge, redirect = self.codes.pop(f.get('code'), (None, None))
                 made = base64.urlsafe_b64encode(hashlib.sha256(f.get('code_verifier', '').encode()).digest()).decode().rstrip('=')
@@ -337,6 +364,279 @@ class SigningIn(Case):
         code, out, err = self.run_cli('login', browser=self.hence.browser())
         self.assertEqual((code, out), (1, ''))
         self.assertIn('not accepting sign-ins yet', err)
+
+
+class SigningInByLink(Case):
+    """`hence login --link`: for a machine with no browser of the person's. Hence gives a link and a short code; the
+    person opens it anywhere and presses Allow; the command asks Hence until they have."""
+
+    def setUp(self):
+        super().setUp()
+        self.hence.links = True
+        self.now = [1000.0]
+        self.slept = []
+        self.store = Store(self.store.path, clock=lambda: self.now[0])     # one clock for the command and its credentials file
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now[0] += seconds
+
+    def link(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = main.run(['--server', SERVER, 'login', '--link'] + list(argv), out=out, err=err, store=self.store, sender=self.hence,
+                        sleep=self.sleep, clock=lambda: self.now[0])
+        return code, out.getvalue(), err.getvalue()
+
+    def starts(self):
+        return [b for m, u, h, b in self.hence.requests if u.endswith('/api/oauth/device_authorization')]
+
+    def test_the_person_is_shown_the_link_and_the_code_and_the_command_waits_for_their_answer(self):
+        self.hence.link_polls = ['authorization_pending', 'authorization_pending', 'ok']
+        code, out, err = self.link()
+        self.assertEqual(code, 0, err)
+        self.assertIn(ISSUER + '/oauth/link?code=BCDF-GHJK', err)
+        self.assertIn('Hence will show the code BCDF-GHJK. Press Allow only if it matches.', err)
+        self.assertIn('The link works for 15 more minutes.', err)
+        self.assertIn('Connected. This terminal may: account:read.', out)
+        self.assertEqual(self.slept, [5, 5])
+        self.assertEqual(self.store.access_token(SERVER), 'hat_first')
+        self.assertIsNone(self.store.get(SERVER).get('link'))               # a collected link is not kept
+        asked = dict(urllib.parse.parse_qsl(self.starts()[0].decode()))
+        self.assertEqual(asked, {'client_id': 'hc_cli', 'resource': SERVER, 'scope': 'account:read'})
+        self.assertEqual(set(self.hence.link_asked), {('hdc_device', 'hc_cli')})
+
+    def test_this_terminals_half_of_the_link_is_never_printed_and_goes_only_to_the_sign_in_service(self):
+        self.hence.link_polls = ['ok']
+        code, out, err = self.link()
+        self.assertNotRegex(out + err, r'hdc_|hat_|hrt_')
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertNotRegex(out + err, r'hdc_|hat_|hrt_')
+        carried = [u for m, u, h, b in self.hence.requests if b and b'hdc_device' in b]
+        self.assertEqual(set(carried), {ISSUER + '/api/oauth/token'})
+
+    def test_asked_to_slow_down_it_asks_less_often(self):
+        self.hence.link_polls = ['slow_down', 'slow_down', 'authorization_pending', 'ok']
+        code, out, err = self.link()
+        self.assertEqual((code, self.slept), (0, [10, 15, 15]))
+
+    def test_a_no_is_said_as_a_no_and_nothing_is_kept(self):
+        self.hence.link_polls = ['authorization_pending', 'access_denied']
+        code, out, err = self.link()
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('You declined in Hence. Nothing was connected.', err)
+        self.assertIsNone(self.store.access_token(SERVER))
+        self.assertIsNone(self.store.get(SERVER).get('link'))
+
+    def test_a_link_nobody_answered_ends_and_is_never_asked_about_again(self):
+        for said in ('expired_token', 'invalid_grant', 'unsupported_grant_type'):
+            self.hence.link_polls, self.hence.link_asked = [said], []
+            code, out, err = self.link()
+            self.assertEqual((code, out), (1, ''), said)
+            self.assertIn('Nothing was connected', err)
+            self.assertEqual(len(self.hence.link_asked), 1)
+            self.assertIsNone(self.store.get(SERVER).get('link'))
+        # and the command stops on its own clock when the service keeps saying "not yet"
+        self.hence.link_asked, self.slept = [], []
+        code, out, err = self.link()
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('Nobody answered the sign-in link in time', err)
+        self.assertEqual(sum(self.slept), 900)
+        self.assertIsNone(self.store.get(SERVER).get('link'))
+
+    def test_hence_not_answering_keeps_the_link(self):
+        from hence_cli.client import Unreachable
+        self.hence.link_polls = [503, Unreachable('down'), 429, 'ok']
+        code, out, err = self.link()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.hence.link_asked), 4)
+
+    def test_not_reached_is_never_reported_as_not_answered_yet(self):
+        # `--no-wait` looks once. A look that Hence did not answer says nothing about the person: before this, it
+        # printed "waiting" and exit 0, the same as a real "not yet", to an agent whose person had already pressed Allow.
+        from hence_cli.client import Unreachable
+        self.link('--no-wait')
+        for failure in (503, 429, Unreachable('down')):
+            self.hence.link_polls, self.hence.link_asked = [failure], []
+            code, out, err = self.link('--no-wait', '--json')
+            self.assertEqual((code, out), (1, ''), failure)
+            self.assertIn('Hence could not be asked whether the link was answered. The link is kept', err)
+            self.assertEqual(len(self.hence.link_asked), 1)
+            self.assertEqual(self.store.get(SERVER)['link']['device_code'], 'hdc_device')      # still there, in the file
+        # and the same link is collected by the next run: no second one was made
+        self.hence.link_polls = ['ok']
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertEqual((code, json.loads(out)), (0, {'status': 'connected', 'scope': 'account:read'}))
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_a_link_another_run_finished_is_never_asked_about_again(self):
+        # Two runs can hold one link (an agent's first `hence login --link` outlives its tool call; it starts another).
+        # Asked about a second time, Hence closes the connection the first answer made: "Connected." over dead tokens.
+        self.link('--no-wait')
+        waited = []
+
+        def the_other_run_collects(seconds):
+            waited.append(seconds)
+            self.now[0] += seconds
+            self.store.update(SERVER, link=None, access_token='hat_other', refresh_token='hrt_other',
+                              expires_at=self.now[0] + 3600, scope='account:read')
+        self.sleep = the_other_run_collects
+        self.hence.link_polls, self.hence.link_asked = ['authorization_pending', 'ok'], []
+        code, out, err = self.link()
+        self.assertEqual(code, 0, err)
+        self.assertIn('Connected. This terminal may: account:read.', out)
+        self.assertEqual((len(self.hence.link_asked), waited), (1, [5]))     # the one ask before the other run finished; none after
+        self.assertEqual(self.store.access_token(SERVER), 'hat_other')       # what that run saved is untouched
+
+    def test_a_link_another_run_dropped_says_so_and_connects_nothing(self):
+        self.link('--no-wait')
+        self.sleep = lambda seconds: self.store.update(SERVER, link=None)    # `hence logout`, or the other run was told no
+        self.hence.link_polls, self.hence.link_asked = ['authorization_pending', 'ok'], []
+        code, out, err = self.link()
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('already finished or dropped this sign-in link, and this terminal is not connected', err)
+        self.assertEqual(len(self.hence.link_asked), 1)
+        self.assertIsNone(self.store.access_token(SERVER))
+
+    def test_only_one_run_asks_at_a_time(self):
+        self.link('--no-wait')
+        marker = self.store.path + '.link.lock'
+        open(marker, 'w').close()                                            # another run is asking right now
+        self.hence.link_polls = ['ok']
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertEqual((code, json.loads(out)['status']), (0, 'waiting'))
+        self.assertEqual(self.hence.link_asked, [])                         # this run did not ask
+        self.assertTrue(os.path.exists(marker))                             # and did not take the other run's marker away
+        # a marker left by a run that died is taken over, and removed after the ask
+        old = time.time() - 600
+        os.utime(marker, (old, old))
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertEqual((code, json.loads(out)['status']), (0, 'connected'))
+        self.assertFalse(os.path.exists(marker))
+        with self.store.only_one('link') as first:
+            with self.store.only_one('link') as second:
+                self.assertEqual((first, second), (True, False))
+            self.assertTrue(os.path.exists(marker))                         # the loser's exit left the holder's marker alone
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_new_link_in_place_of_one_that_ran_out_says_so(self):
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertEqual((json.loads(out)['new'], json.loads(out)['earlier_link_ended']), (True, False))
+        self.now[0] += 890
+        self.hence.link_answer = dict(self.hence.link_answer, device_code='hdc_second', user_code='LMNP-QRST',
+                                      verification_uri_complete=ISSUER + '/oauth/link?code=LMNP-QRST')
+        code, out, err = self.link('--no-wait', '--json')
+        said = json.loads(out)
+        self.assertEqual((said['status'], said['code'], said['new'], said['earlier_link_ended']), ('waiting', 'LMNP-QRST', True, True))
+        self.now[0] += 890
+        code, out, err = self.link('--no-wait')
+        self.assertTrue(out.startswith('The earlier sign-in link is no longer waiting. This is a new one, with a new code.\n'), out)
+        # the one still waiting is not announced as new
+        code, out, err = self.link('--no-wait')
+        self.assertNotIn('no longer waiting', out)
+
+    def test_too_many_links_from_this_address_is_said_plainly(self):
+        self.hence.link_status = 429
+        code, out, err = self.link()
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('as many sign-in links as it holds at once. Use the one you already have', err)
+        self.assertIsNone(self.store.get(SERVER).get('link'))
+
+    def test_an_agent_can_get_the_link_without_waiting_and_finish_later_with_the_same_one(self):
+        code, out, err = self.link('--no-wait')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn(ISSUER + '/oauth/link?code=BCDF-GHJK', out)
+        self.assertIn('When it is allowed, run `hence login --link` to finish. Nothing is connected until then.', out)
+        self.assertEqual(self.hence.link_asked, [])                         # a link made a moment ago is not asked about
+        self.assertIsNone(self.store.access_token(SERVER))
+        self.assertEqual(stat.S_IMODE(os.stat(self.store.path).st_mode), 0o600)     # the waiting half sits where the sign-in does
+        # asked again before the person answered: the same link, one look, still nothing connected
+        self.now[0] += 60
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertEqual(json.loads(out), {'status': 'waiting', 'url': ISSUER + '/oauth/link?code=BCDF-GHJK', 'code': 'BCDF-GHJK', 'expires_in': 840,
+                                           'new': False, 'earlier_link_ended': False})
+        self.assertEqual(len(self.hence.link_asked), 1)
+        # the person allowed: finishing collects it at once, with no second link
+        self.hence.link_polls = ['ok']
+        code, out, err = self.link('--json')
+        self.assertEqual((code, json.loads(out)), (0, {'status': 'connected', 'scope': 'account:read'}))
+        self.assertEqual(len(self.starts()), 1)
+        self.assertEqual(self.slept, [])
+        self.assertEqual(self.store.access_token(SERVER), 'hat_first')
+
+    def test_a_link_that_ran_out_is_not_picked_up_again(self):
+        self.link('--no-wait')
+        self.now[0] += 890                                                   # ten seconds left: not worth showing anyone
+        self.hence.link_polls = ['ok']
+        code, out, err = self.link()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.starts()), 2)
+
+    def test_a_server_that_does_not_offer_links_says_so_and_points_at_the_browser_way(self):
+        for setup in ({'links': False}, {'link_answer': None}):
+            for k, v in setup.items():
+                setattr(self.hence, k, v)
+            code, out, err = self.link()
+            self.assertEqual((code, out), (1, ''))
+            self.assertIn('does not offer sign-in by link yet. Run `hence login` on a machine with a browser instead.', err)
+            self.assertIsNone(self.store.get(SERVER).get('link'))
+
+    def test_a_link_that_is_not_on_the_sign_in_service_is_never_shown(self):
+        good = dict(self.hence.link_answer)
+        for change in ({'verification_uri_complete': 'https://evil.example/oauth/link?code=BCDF-GHJK'},
+                       {'verification_uri': 'https://evil.example/oauth/link'},
+                       {'verification_uri_complete': 'http://app.hence.markets/oauth/link?code=BCDF-GHJK'},
+                       {'verification_uri_complete': ISSUER + '/oauth/link?code=BCDF-GHJK\x1b[2J'},
+                       {'verification_uri': 'https://[x'},                  # an address that cannot be read at all: refused, not a crash
+                       {'verification_uri_complete': 'https://[x'},
+                       {'verification_uri_complete': ISSUER + '/oauth/link?code=BCDF-GHJK\nOpen https://evil.example instead'},
+                       {'verification_uri_complete': None}):
+            self.hence.link_answer = dict(good, **change)
+            code, out, err = self.link()
+            self.assertEqual((code, out), (1, ''), change)
+            self.assertIn("not on Hence's sign-in service. Not showing it.", err)
+            self.assertNotIn('evil.example', out + err)
+            self.assertIsNone(self.store.get(SERVER).get('link'))
+        self.assertEqual(self.hence.link_asked, [])
+
+    def test_a_code_that_is_not_plain_letters_is_never_shown(self):
+        good = dict(self.hence.link_answer)
+        for change in ({'user_code': 'BCDF-GHJK\x1b[31m'}, {'user_code': 'visit evil.example'}, {'user_code': ''}, {'user_code': None},
+                       {'device_code': ''}, {'device_code': None}):
+            self.hence.link_answer = dict(good, **change)
+            code, out, err = self.link()
+            self.assertEqual((code, out), (1, ''), change)
+            self.assertIn('could not be read. Nothing changed.', err)
+            self.assertNotIn('evil', err)
+
+    def test_a_link_address_without_the_code_asks_the_person_to_type_it(self):
+        self.hence.link_answer = {k: v for k, v in self.hence.link_answer.items() if k != 'verification_uri_complete'}
+        code, out, err = self.link('--no-wait')
+        self.assertIn('  ' + ISSUER + '/oauth/link\n', out)
+        self.assertIn('Enter the code BCDF-GHJK when Hence asks for it', out)
+
+    def test_how_long_and_how_often_are_bounded_whatever_the_service_says(self):
+        self.hence.link_answer = dict(self.hence.link_answer, expires_in=10 ** 9, interval=0)
+        code, out, err = self.link('--no-wait', '--json')
+        self.assertEqual(json.loads(out)['expires_in'], 1800)
+        self.assertEqual(self.store.get(SERVER)['link']['interval'], 1)
+        self.hence.link_answer = dict(self.hence.link_answer, expires_in='soon', interval=True)
+        self.store.update(SERVER, link=None)
+        self.link('--no-wait')
+        self.assertEqual((self.store.get(SERVER)['link']['interval'], self.store.get(SERVER)['link']['expires_at'] - self.now[0]), (5, 600))
+
+    def test_no_wait_without_link_is_not_understood_as_anything_else(self):
+        out, err = io.StringIO(), io.StringIO()
+        code = main.run(['--server', SERVER, 'login', '--no-wait'], out=out, err=err, store=self.store, sender=self.hence)
+        self.assertEqual((code, out.getvalue()), (1, ''))
+        self.assertIn('--no-wait goes with --link.', err.getvalue())
+        self.assertEqual(self.hence.requests, [])
+
+    def test_logging_out_forgets_a_link_still_waiting(self):
+        self.link('--no-wait')
+        self.assertIsNotNone(self.store.get(SERVER).get('link'))
+        self.run_cli('logout')
+        self.assertIsNone(self.store.get(SERVER).get('link'))
+        self.assertEqual(self.store.get(SERVER)['client_id'], 'hc_cli')     # the registration is kept
 
 
 class WritingAThesis(Case):
