@@ -938,6 +938,9 @@
     if (answer && Array.isArray(answer.problems)) answer.problems.forEach(function (x) { if (x && x.problem) card.appendChild(el('div', 'warnline', (x.field ? x.field + ': ' : '') + x.problem)); });
     if (answer && Array.isArray(answer.warnings)) answer.warnings.forEach(function (w) { if (typeof w === 'string' && w) card.appendChild(el('div', 'warnline', w)); });
     if (answer && answer.already_placed === true) card.appendChild(el('div', 'small', 'Your agent asked again with the same id: this is the same order, not a second one.'));
+    // refused for lack of money: the one refusal the person fixes themselves, on this page
+    var fund = o.needs_funds === true && answer && answer.fund_url ? openButton(answer.fund_url, 'Add money in Hence') : null;
+    if (fund) card.appendChild(fund);
     if (o.fee) card.appendChild(el('div', 'small', 'Fee: ' + o.fee));
     card.appendChild(el('div', 'small', [utc(o.placed_at), o.order_id].filter(Boolean).join(' · ')));
     return card;
@@ -983,6 +986,9 @@
     var setup = value.setup_url ? openButton(value.setup_url, value.status === 'active' ? 'Change limits or stop in Hence'
       : value.status === 'not_set_up' ? 'Set it up in Hence' : 'Open in Hence') : null;
     if (setup) card.appendChild(setup);
+    // where the person adds money to the account this agent trades from: the agent cannot, so the card offers the page
+    var fund = value.fund_url ? openButton(value.fund_url, 'Add money in Hence') : null;
+    if (fund) card.appendChild(fund);
     card.appendChild(el('div', 'label', 'What your agent placed'));
     var rows = Array.isArray(value.recent) ? value.recent.filter(function (o) { return o && typeof o === 'object'; }) : [];
     if (!rows.length) card.appendChild(el('div', 'state', 'No orders yet.'));

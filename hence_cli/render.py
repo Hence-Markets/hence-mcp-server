@@ -458,8 +458,13 @@ def placed(value):
         out += ['  - ' + w for w in warnings]
     if isinstance(value.get('client_order_id'), str):
         out.append('client order id: %s' % value['client_order_id'])
+    if order and order.get('needs_funds') is True:
+        # the venue refused it for lack of money: say where money is added, and that the retry needs a new id
+        link = value.get('fund_url')
+        out.append('The account does not hold enough money for this order. %s Then place it again with a new --id.'
+                   % (('Add money in Hence: %s' % link) if isinstance(link, str) and link else 'Add money in Hence (Wallet, Add funds).'))
     # `next` is said to an agent; everything else the server sent is printed
-    extra = footer(value, {'ok', 'placed', 'already_placed', 'problems', 'warnings', 'order', 'next', 'client_order_id'})
+    extra = footer(value, {'ok', 'placed', 'already_placed', 'problems', 'warnings', 'order', 'next', 'client_order_id', 'fund_url'})
     return '\n'.join(out) + ('\n\n' + extra if extra else '')
 
 
@@ -481,9 +486,12 @@ def trading(value):
         out.append('  ' + value['how_to'])
     if isinstance(value.get('setup_url'), str) and value['setup_url']:
         out.append('  ' + ('Change the limits or stop it: ' if value.get('status') == 'active' else 'Set it up: ') + value['setup_url'])
+    if isinstance(value.get('fund_url'), str) and value['fund_url']:
+        out.append('  Add money (only the person can): ' + value['fund_url'])
     recent = [o for o in value.get('recent') or [] if isinstance(o, dict)]
     out.append(('\nRecent orders\n' + '\n\n'.join(_order(o) for o in recent)) if recent else '\nNo orders placed by this agent yet.')
-    extra = footer(value, {'status', 'wallet', 'markets', 'limits', 'used_today_usd', 'left_today_usd', 'problem', 'how_to', 'setup_url', 'recent', 'next'})
+    extra = footer(value, {'status', 'wallet', 'markets', 'limits', 'used_today_usd', 'left_today_usd', 'problem', 'how_to', 'setup_url', 'fund_url',
+                           'how_to_fund', 'recent', 'next'})
     return '\n'.join(out) + ('\n\n' + extra if extra else '')
 
 

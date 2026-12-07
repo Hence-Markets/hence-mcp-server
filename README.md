@@ -181,6 +181,14 @@ also carries `setup_url`, the page in Hence that opens this agent's trading setu
 hands the person one link; a refusal they fix there (not set up, paused, ended) carries it too.
 Only that page on the Hence app's own address is passed on.
 
+**Money.** The agent trades the person's own account, and nothing here adds or moves money. When
+Hyperliquid rejects an order because the account does not hold enough, the order says so
+(`needs_funds`) and the answer carries `fund_url`: the Add funds page in Hence for the wallet the
+agent trades from. `get_trading_status` carries the same link at any time. The agent gives the
+person the link and waits; after they add money it places the order again under a new
+`client_order_id`. Like `setup_url`, only that page on the Hence app's own address is passed on,
+and it names the wallet by a short tag, never the address.
+
 **What the app enforces**, on every order, whatever an agent asks: the limits the person set
 (the most per order and per day, the highest leverage, the most slippage, and until when); one
 kind of market, Hyperliquid perpetuals; agent trading is open to the Hence team only for now;
@@ -296,6 +304,7 @@ hence thesis <id or link>           # one thesis in full
 hence markets nvda                  # what can be traded on Hence, and where
 hence asset perp:xyz:NVDA --all     # research on one asset: price, history, analysts, insiders, earnings, news
 hence login                         # connect this terminal to your Hence account
+hence login --link                  # the same with no browser here: a link and a short code to open on any device
 hence whoami
 hence my theses                     # your own theses, private ones included
 hence my thesis <id or link>        # one of them in full
@@ -332,6 +341,21 @@ What it promises:
   The credential is kept in `~/.config/hence/credentials.json`, readable only by you, and is
   sent only to the server it was issued for, only when that server asks for it. It is never
   printed. `hence logout` tells Hence to close the connection.
+- **No browser on this machine?** `hence login --link` prints a link and a short code instead of
+  opening anything. Open the link on any device, sign in, check that Hence shows the same code,
+  and press Allow; the command, which has been asking Hence, connects. An agent whose commands
+  cannot wait runs `hence login --link --no-wait` (prints the link and returns, `--json` for
+  `{"status": "waiting", "url", "code", "expires_in", "new", "earlier_link_ended"}`), then
+  `hence login --link` to finish. `status` is the signal, not the exit code: `waiting` exits 0
+  like `connected`, because the command did what it was asked. `earlier_link_ended: true` means
+  this is a new link in place of one that ran out, so the code given out before is dead. When
+  Hence could not be asked at all, the command says so and exits 1 with the link kept: it never
+  reports "waiting" for an answer it did not get. The link is shown only when it is on Hence's
+  own sign-in address, lives fifteen minutes, and is collected once: running the command twice
+  at the same time is safe, only one of them asks. Signing in by link makes a connection of its
+  own with exactly what the Hence page listed; if this terminal was already connected, the page
+  says the new connection replaces the old one. This needs a server that offers sign-in by
+  link; one that does not says so.
 
 ## For coding agents: the skill
 
@@ -365,7 +389,7 @@ that, and what this server sends it:
 | Claude Code | Runs `/mcp`, chooses `hence`, then Authenticate | HTTP `401` and `WWW-Authenticate` |
 | Codex | Runs `codex mcp login hence` | HTTP `401` and `WWW-Authenticate` |
 | ChatGPT | Connects Hence when it asks | A tool error carrying the challenge in `_meta["mcp/www_authenticate"]`, the form ChatGPT links accounts from (its client names itself `openai-mcp` in its User-Agent) |
-| `hence` command | Runs `hence login` | (the command signs in itself) |
+| `hence` command | Runs `hence login`, or `hence login --link` where there is no browser | (the command signs in itself) |
 
 Every tool also says who may call it (`securitySchemes`: `noauth`, or `oauth2` with its one
 permission). Whichever client, one Hence page opens: the person's email, a six-digit code Hence

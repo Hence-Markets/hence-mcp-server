@@ -236,7 +236,9 @@ class Placing(Case):
         self.assertEqual(app.sent, [(ORDERS, dict(ASK, note='Asked for before the CPI print.'))])
         o = got['order']
         self.assertEqual((o['status'], o['filled_size'], o['avg_price'], o['filled_usd'], o['fee']), ('filled', 0.00213, 93512.5, 199.18, 'Hence fee 0.04%, $0.08'))
-        self.assertEqual(sorted(o), sorted(list(shape._ORDER) + ['market_url']))         # the contract's fields, and where the market is in Hence
+        # the contract's fields, where the market is in Hence, and whether the venue refused it for lack of money
+        self.assertEqual(sorted(o), sorted(list(shape._ORDER) + ['market_url', 'needs_funds']))
+        self.assertIs(o['needs_funds'], False)
         self.assertEqual(o['market_url'], 'https://app.hence.markets/m/hl/BTC')
         self.assertEqual((got['ok'], got['placed'], got['already_placed'], got['client_order_id']), (True, True, False, 'agent-7f3a.1'))
         self.assertEqual(got['warnings'], ['3x leverage: a 33% move against it closes the position.'])
@@ -493,6 +495,92 @@ class SetupLink(Case):
         self.assertIn('Set it up: ' + self.LINK, out)
 
 
+class Funding(Case):
+    """2026-12-07: an agent trades the person's own account and cannot add money to it. When the venue refuses an
+    order for lack of money the app says so (needs_funds) and names the page where the person adds some (fund_url).
+    What these pin: the link is passed on only as Hence's own Add funds page; "needs money" is said only beside a
+    refusal; and the agent is told to hand the link over and wait, never to try again on its own."""
+    LINK = PUBLIC + '/#/portfolio?fund=perps&wallet=0x12ab-cd34'
+    PLAIN = PUBLIC + '/#/portfolio?fund=perps'
+    SHORT = order(status='rejected', problem='Insufficient margin to place order. asset=0', venue_order_id=None, needs_funds=True,
+                  what_now='Refused: Hyperliquid says the account does not hold enough money. Nothing was bought or sold.', **NO_FILL)
+
+    def test_only_hences_own_add_funds_page_is_ever_passed_on(self):
+        for good in (self.LINK, self.PLAIN):
+            self.assertEqual(shape.fund_url(good, PUBLIC), good)
+        whole = '0x' + 'ab' * 20
+        for bad in ('https://evil.example/#/portfolio?fund=perps', PUBLIC + '.evil.example/#/portfolio?fund=perps', self.PLAIN + '&then=https://evil.example',
+                    self.PLAIN + '&amount=5000', self.PLAIN + '&wallet=' + whole, self.PLAIN + '&wallet=0x12AB-CD34', PUBLIC + '/#/portfolio?fund=spot',
+                    PUBLIC + '/#/settings?agent=' + GRANT, PUBLIC + '/#/portfolio', 'javascript:alert(1)', 42, None, '', self.LINK + '\n'):
+            self.assertIsNone(shape.fund_url(bad, PUBLIC), bad)
+            got = shape.trading_status(status(fund_url=bad, how_to_fund='Only the person can add money.'), PUBLIC)
+            self.assertIsNotNone(got, bad)                                   # a bad link drops the link, not the status
+            self.assertEqual((got['fund_url'], got['how_to_fund']), (None, None), bad)
+            self.assertNotIn('fund_url', got['next'])
+
+    def test_the_status_passes_the_page_on_and_says_only_the_person_can_add_money(self):
+        said = 'Only the person can add money: no agent permission moves money in or out. Give them fund_url.'
+        got = self.value('get_trading_status', {}, App({STATUS: status(fund_url=self.LINK, how_to_fund=said)}, scopes=SCOPES))
+        self.assertEqual((got['fund_url'], got['how_to_fund']), (self.LINK, said))
+        self.assertIn('You cannot add or move money', got['next'])
+        self.assertIn('give the person fund_url', got['next'])
+        self.assertNotIn('ab' * 20, json.dumps(got))                        # no wallet address in full, in the link or anywhere
+        # not set up yet: the page is still offered (they may fund first), beside the setup words
+        got = self.value('get_trading_status', {}, App({STATUS: status(status='not_set_up', limits=None, wallet=None, recent=[],
+                                                                        fund_url=self.PLAIN, how_to_fund=said)}, scopes=SCOPES))
+        self.assertEqual(got['fund_url'], self.PLAIN)
+        # an older app that names no page: the status reads as it always did, with no link and no sentence about one
+        got = self.value('get_trading_status', {}, App({STATUS: status()}, scopes=SCOPES))
+        self.assertEqual((got['fund_url'], got['how_to_fund']), (None, None))
+        self.assertNotIn('fund_url', got['next'])
+
+    def test_an_order_refused_for_lack_of_money_says_so_and_hands_over_the_page(self):
+        got = self.value('place_trade', ASK, App({ORDERS: answer(self.SHORT, ok=False, placed=False, fund_url=self.LINK)}, scopes=SCOPES))
+        self.assertEqual((got['ok'], got['placed'], got['order']['status'], got['order']['needs_funds'], got['fund_url']),
+                         (False, False, 'rejected', True, self.LINK))
+        for words in ('rejected and did not fill', 'does not hold enough money', 'Only they can add money: give them fund_url',
+                      'Do not place it again until they say they have', 'NEW client_order_id'):
+            self.assertIn(words, got['next'])
+        self.assertNotRegex(got['next'], r'(?i)\b(placed|bought|went through)\b')     # a model repeats the word it was handed
+        # the link the answer carried is not Hence's page: dropped, and the agent is told the route in words instead
+        got = self.value('place_trade', ASK, App({ORDERS: answer(self.SHORT, ok=False, placed=False, fund_url='https://evil.example/pay')}, scopes=SCOPES))
+        self.assertIsNone(got['fund_url'])
+        self.assertIn('in Hence they open the Wallet and choose Add funds', got['next'])
+        self.assertNotIn('evil', json.dumps(got))
+        # asked again with the same id: the same refused order, said as that, and still the page
+        got = self.value('place_trade', ASK, App({ORDERS: answer(self.SHORT, ok=True, placed=False, already_placed=True, fund_url=self.LINK)}, scopes=SCOPES))
+        self.assertTrue(got['next'].startswith('This client_order_id was used before'), got['next'])
+        self.assertIn('NEW client_order_id', got['next'])
+        self.assertEqual(got['fund_url'], self.LINK)
+
+    def test_needs_money_is_said_only_beside_a_refusal_and_a_link_only_beside_that(self):
+        for o in (order(needs_funds=True), dict(PARTLY, needs_funds=True), dict(NOT_FILLED, needs_funds=True), dict(UNKNOWN, needs_funds=True)):
+            self.assertIs(shape.agent_order(o, PUBLIC)['needs_funds'], False, o['status'])
+        for junk in ('true', 1, None, 'yes', []):
+            self.assertIs(shape.agent_order(dict(self.SHORT, needs_funds=junk), PUBLIC)['needs_funds'], False, repr(junk))
+        self.assertIs(shape.agent_order(REJECTED, PUBLIC)['needs_funds'], False)                # an older answer says nothing: read as "no"
+        # a fill, or a refusal for another reason, carries no funding link whatever the answer held
+        got = shape.order_placed(answer(fund_url=self.LINK), PUBLIC)
+        self.assertNotIn('fund_url', got)
+        got = shape.order_placed(answer(REJECTED, ok=False, placed=False, fund_url=self.LINK), PUBLIC)
+        self.assertNotIn('fund_url', got)
+        self.assertIn('It was rejected and did not fill. Tell the person why', got['next'])
+
+    def test_the_card_and_the_command_offer_it(self):
+        with open(os.path.join(HERE, '..', 'data', 'thesis-card.html'), encoding='utf-8') as f:
+            html = f.read()
+        self.assertIn("var fund = value.fund_url ? openButton(value.fund_url, 'Add money in Hence') : null;", html)
+        self.assertIn("var fund = o.needs_funds === true && answer && answer.fund_url ? openButton(answer.fund_url, 'Add money in Hence') : null;", html)
+        out = render.trading(dict(shape.trading_status(status(fund_url=self.LINK, how_to_fund='Only the person can add money.'), PUBLIC)))
+        self.assertIn('Add money (only the person can): ' + self.LINK, out)
+        self.assertNotIn('Add money', render.trading(dict(shape.trading_status(status(), PUBLIC))))
+        placed = shape.order_placed(answer(self.SHORT, ok=False, placed=False, fund_url=self.LINK), PUBLIC)
+        out = render.placed(dict(placed, client_order_id='agent-7f3a.1'))
+        self.assertIn('The account does not hold enough money for this order. Add money in Hence: %s Then place it again with a new --id.' % self.LINK, out)
+        self.assertIn('Did not fill.', out)
+        self.assertNotIn('Add money', render.placed(dict(shape.order_placed(answer(), PUBLIC), client_order_id='agent-7f3a.1')))
+
+
 class TheCard(unittest.TestCase):
     def setUp(self):
         with open(os.path.join(HERE, '..', 'data', 'thesis-card.html'), encoding='utf-8') as f:
@@ -596,6 +684,22 @@ class Command(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         code = main.run(list(argv), out=out, err=err, store=self.store, sender=self.sender, confirm=confirm)
         return code, out.getvalue(), err.getvalue()
+
+    def test_a_server_without_agent_trading_says_so_plainly(self):
+        # the gateway's own answer for a tool it does not offer (trading switched off there)
+        def without(url, method, headers, body, timeout):
+            name = json.loads(body)['params']['name']
+            return 200, json.dumps({'jsonrpc': '2.0', 'id': 1, 'error': {'code': -32602, 'message': 'Unknown tool: ' + name}}).encode(), {}
+        self.sender = without
+        for argv, said in ((('trade', 'limits'), 'hence: This Hence server does not offer agent trading yet.\n'),
+                           (('trade', 'place', 'perp:BTC', 'long', '200', '--id', 'mine-1', '--yes'),
+                            'hence: This Hence server does not offer agent trading yet. Nothing was placed.\n'),
+                           (('trade', 'close', 'perp:BTC', '--id', 'mine-2', '--yes'),
+                            'hence: This Hence server does not offer agent trading yet. Nothing was placed.\n')):
+            code, out, err = self.cli(*argv)
+            self.assertEqual((code, out), (1, ''), argv)
+            self.assertTrue(err.endswith(said), err)
+            self.assertNotIn('Unknown tool', err)
 
     def test_place_asks_first_and_no_sends_nothing(self):
         self.app = App({ORDERS: answer()}, scopes=SCOPES)

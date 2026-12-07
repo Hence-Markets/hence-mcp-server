@@ -38,6 +38,8 @@ hence thesis <id or link>           # one thesis in full
 hence markets nvda                  # what can be traded on Hence, and where
 hence asset perp:xyz:NVDA --all     # research on one asset (also a plain ticker: hence asset TSLA)
 hence login                         # connect this terminal to a Hence account
+hence login --link --no-wait        # no browser here: print a link and a short code for the person, and return
+hence login --link                  # finish that link once they pressed Allow (or wait for them, up to its 15 minutes)
 hence whoami
 hence my theses                     # the person's own theses, private ones included
 hence my thesis <id or link>        # one of them in full
@@ -180,6 +182,12 @@ How to place:
    "done", and pass on every warning and problem.
 4. A refusal (not set up, paused, expired, an earlier order still being checked, a limit) means
    no order was placed. Say why, and do not try to get around a limit by splitting the order.
+5. You cannot add or move money. If an order comes back `rejected` with `needs_funds: true`,
+   Hyperliquid says the account does not hold enough for it: tell the person that, give them
+   `fund_url` exactly as returned (it opens Add funds in Hence for the wallet you trade from), and
+   wait until they say they have added money. Then place it again with a NEW `client_order_id`:
+   the old one stays the refused order. `get_trading_status` carries the same `fund_url` at any
+   time, so you can hand it over before an order is ever refused.
 
 ## Signing in
 
@@ -192,7 +200,18 @@ step for the client they are in:
 - **Claude Code**: run `/mcp`, choose `hence`, then Authenticate.
 - **Codex**: run `codex mcp login hence`.
 - **ChatGPT**: connect Hence when it asks.
-- **The `hence` command**: run `hence login`.
+- **The `hence` command**: run `hence login`. Where the command runs on a machine the person is
+  not sitting at (a server, a container, your own sandbox), run `hence login --link --no-wait`
+  instead: it prints a link and a short code. Give the person both, exactly as printed, and ask
+  them to open the link, sign in, check that Hence shows the same code, and press Allow. Then run
+  `hence login --link`: it finishes at once if they have, and waits if they have not. Nothing is
+  connected until they press Allow, and you never see or ask for anything but that link and code.
+  With `--json`, read `status` (`waiting` or `connected`), not the exit code. If the answer has
+  `earlier_link_ended: true`, the link is a new one: give the person the new link and code and
+  tell them the earlier code no longer works. If the command says Hence could not be asked, the
+  link is still good: run it again in a moment, and do not ask the person to press Allow twice.
+  If the server answers that sign-in by link is not offered yet, say so and use `hence login` on
+  their own machine.
 
 One Hence page opens: their email, a six-digit code Hence emails them, then Allow, and back to
 the chat. A new email makes a new Hence account there. That step is theirs: never ask for the
