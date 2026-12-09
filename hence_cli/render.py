@@ -147,6 +147,58 @@ def markets(value):
     return body + ('\n\n' + extra if extra else '')
 
 
+def price_history(value):
+    """`get_price_history`: one market's candles. The summary first, then every candle the
+    server sent, oldest first; a null volume prints as n/a, never 0."""
+    rows = value.get('candles')
+    a = value.get('asset') if isinstance(value.get('asset'), dict) else {}
+    if not isinstance(rows, list):
+        return json.dumps(value, indent=2, ensure_ascii=False)
+    forming = value.get('last_candle')
+    out = ['%s  %s candles from %s  (%s)' % (text(a.get('symbol')), text(value.get('interval')), text(a.get('market_id')), text(a.get('venue'))),
+           '  %s to %s: %s  (low %s, high %s; %s candles)' % (text(value.get('from')), text(value.get('to')), pct(value.get('change_pct')),
+                                                              price(value.get('low')), price(value.get('high')), count(value.get('count'))),
+           '  newest candle: %s' % ('still trading, so its close is the latest price' if forming == 'still forming'
+                                    else 'closed' if forming == 'closed'
+                                    else 'not recent, so its close is NOT the current price' if forming == 'not recent'
+                                    else 'not known whether it has closed')]
+    if value.get('covers_days_asked') is False:
+        out.append('  These candles do not span the %s days asked for: they run from %s to %s.'
+                   % (count(value.get('days_asked')), text(value.get('from')), text(value.get('to'))))
+    elif value.get('covers_days_asked') is not True:
+        out.append('  Not known whether these candles cover the %s days asked for.' % count(value.get('days_asked')))
+    volume = lambda v: '{:,.2f}'.format(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else NA
+    cells = [[text(r[0]), price(r[1]), price(r[2]), price(r[3]), price(r[4]), volume(r[5])] for r in rows if isinstance(r, list) and len(r) == 6]
+    out.append('')
+    out.append(table(cells, ['time (UTC)', 'open', 'high', 'low', 'close', 'volume']))
+    if isinstance(a.get('url'), str):
+        out.append('')
+        out.append('trade in Hence: ' + a['url'])
+    extra = footer(value, {'asset', 'interval', 'days_asked', 'from', 'to', 'count', 'columns', 'candles', 'change_pct', 'high', 'low',
+                           'last_candle', 'covers_days_asked', 'how_to_read'})
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
+def movers(value):
+    """`get_market_movers`: the ranking, then what was left out of it and why."""
+    rows = value.get('markets')
+    if not isinstance(rows, list):
+        return json.dumps(value, indent=2, ensure_ascii=False)
+    cells = [[text(m.get('market_id')), text(m.get('name')), price(m.get('price')), pct(m.get('change_24h_pct')), pct(m.get('funding_apr_pct')),
+              money(m.get('open_interest_usd')), money(m.get('volume_24h_usd'))] for m in rows if isinstance(m, dict)]
+    out = ['Ranked by %s' % text(value.get('ranked_by'))]
+    if isinstance(value.get('incomplete'), str):
+        out.append('INCOMPLETE: ' + value['incomplete'])
+    out.append('')
+    out.append(table(cells, ['market', 'name', 'price', '24h', 'funding/yr', 'open interest', 'volume 24h']) or text(value.get('note')))
+    left = value.get('left_out') if isinstance(value.get('left_out'), dict) else {}
+    out.append('')
+    out.append('%s markets ranked; left out: %s under %s of 24h volume, %s with no figure to rank by'
+               % (count(value.get('ranked')), count(left.get('below_min_volume')), money(value.get('min_volume_usd')), count(left.get('no_figure'))))
+    extra = footer(value, {'markets', 'ranked_by', 'incomplete', 'left_out', 'ranked', 'min_volume_usd', 'rank', 'how_to_read'} | ({'note'} if not cells else set()))
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
 def _chance(v):
     """An outcome side's price, 0 to 1, as cents and a percentage. Not a number = %s: never 0.""" % NA
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1:
@@ -665,7 +717,7 @@ def tools(found):
 
 
 VIEWS = {'search_theses': theses, 'get_featured_theses': lambda v: theses(v, with_return=True), 'get_thesis': thesis,
-         'search_markets': markets, 'get_asset': asset, 'get_my_account': account, 'list_my_theses': my_theses, 'get_my_thesis': my_thesis,
+         'search_markets': markets, 'get_asset': asset, 'get_price_history': price_history, 'get_market_movers': movers, 'get_my_account': account, 'list_my_theses': my_theses, 'get_my_thesis': my_thesis,
          'get_my_portfolio': portfolio, 'get_thesis_guide': guide, 'check_thesis': check, 'save_thesis_draft': check,
          'start_thesis_research': research, 'get_thesis_research': research, 'propose_trade': trade, 'propose_basket': trade, 'get_trade_proposals': trade,
          'place_trade': placed, 'get_trading_status': trading,

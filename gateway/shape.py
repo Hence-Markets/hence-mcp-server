@@ -1484,6 +1484,124 @@ def wallet_result(data):
     return out
 
 
+# ── one market's candles (get_price_history) ───────────────────────────────────────────────────────────────────────
+# The interval and the window come from the app's own fixed table: a market has eight possible answers, each small
+# enough to be one venue read. This copy is what the tool's schema offers; the app refuses anything else itself.
+CANDLE_WINDOWS = {'1h': (7, 30), '4h': (7, 30, 90), '1d': (30, 90, 365)}
+CANDLE_DEFAULT_DAYS = {'1h': 7, '4h': 30, '1d': 90}
+CANDLE_COLUMNS = ['time', 'open', 'high', 'low', 'close', 'volume']
+CANDLE_MAX = 750
+_CANDLE_TIME = {'1h': re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$'), '4h': re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$'),
+                '1d': re.compile(r'^\d{4}-\d{2}-\d{2}$')}
+CANDLE_STATES = ('still forming', 'closed', 'not recent')
+PRICE_HISTORY_HOW_TO_READ = ('Each candle is [time, open, high, low, close, volume]; the time is the start of the candle, in UTC. '
+                             '`last_candle`: "still forming" means the newest candle is still trading, so its close is the latest price and '
+                             'not a close; "closed" means it is the period that just ended; "not recent" means it is older than that, so its '
+                             'close is NOT the current price (read get_asset for that). '
+                             'When `covers_days_asked` is false the candles do not span the window asked for: they start after it does '
+                             '(`from`), stop before now (`to`), or both. Do not describe them as the full window. '
+                             'A time missing from the run is a period the venue returned no candle for, usually one with no trade; '
+                             'nothing was filled in. A null volume was not given. `change_pct` is from the first candle\'s open to the last candle\'s close.')
+
+
+def price_history(data, public_base, interval, days):
+    """The app's answer for one market's candles, by allowlist. None when it is not one, or is
+    not the answer to what was asked (`interval`, `days`). A row that does not read as a candle
+    refuses the whole answer: the app has already left out every row it could not read, so a
+    bad one here means the answer is not what it says. The range and the change are worked out
+    from the rows passed on, so the summary cannot disagree with the candles under it."""
+    if not isinstance(data, dict) or not isinstance(data.get('asset'), dict):
+        return None
+    a = data['asset']
+    market_id = text(a.get('market_id'), 80)
+    if not market_id or not market_id.startswith('perp:') or interval not in CANDLE_WINDOWS:
+        return None
+    if data.get('interval') != interval or type(data.get('days_asked')) is not int or data['days_asked'] != days:
+        return None
+    rows = data.get('candles')
+    if data.get('columns') != CANDLE_COLUMNS or not isinstance(rows, list) or not 0 < len(rows) <= CANDLE_MAX:
+        return None
+    candles, previous = [], ''
+    for r in rows:
+        if not isinstance(r, list) or len(r) != 6 or not isinstance(r[0], str) or not _CANDLE_TIME[interval].match(r[0]) or r[0] <= previous:
+            return None
+        o, h, l, c = (num(x) for x in r[1:5])
+        if None in (o, h, l, c) or min(o, h, l, c) <= 0 or h < l:
+            return None
+        if r[5] is not None and (num(r[5]) is None or r[5] < 0):
+            return None
+        candles.append([r[0], o, h, l, c, r[5]])
+        previous = r[0]
+    forming = data.get('last_candle')
+    covers = data.get('covers_days_asked')
+    return {
+        'asset': {'id': text(a.get('id'), 80), 'symbol': text(a.get('symbol'), 24), 'market_id': market_id, 'venue': text(a.get('venue'), 120),
+                  'url': perp_url(public_base, market_id[5:])},
+        'interval': interval, 'days_asked': days,
+        'from': candles[0][0], 'to': candles[-1][0], 'count': len(candles),
+        'columns': list(CANDLE_COLUMNS), 'candles': candles,
+        'change_pct': round((candles[-1][4] - candles[0][1]) / candles[0][1] * 100, 2),
+        'high': max(c[2] for c in candles), 'low': min(c[3] for c in candles),
+        # either is null when the app did not say: unknown, never assumed closed or complete
+        'last_candle': forming if forming in CANDLE_STATES else None,
+        'covers_days_asked': covers if isinstance(covers, bool) else None,
+        'source': 'venue candles', 'volume_unit': 'units of the asset, not dollars',
+        'how_to_read': PRICE_HISTORY_HOW_TO_READ,
+        'disclaimer': 'Nothing here is investment advice.',
+    }
+
+
+# ── what is moving (get_market_movers) ─────────────────────────────────────────────────────────────────────────────
+# rank -> (the row's figure, highest first?, only this sign or None, how the answer names the order)
+MOVER_RANKS = {
+    'gainers': ('change_24h_pct', True, 1, '24h change, largest rise first'),
+    'losers': ('change_24h_pct', False, -1, '24h change, largest fall first'),
+    'volume': ('volume_24h_usd', True, None, '24h volume in dollars, largest first'),
+    'open_interest': ('open_interest_usd', True, None, 'open interest in dollars, largest first'),
+    'funding_high': ('funding_apr_pct', True, 1, 'funding rate per year, highest first (longs pay shorts)'),
+    'funding_low': ('funding_apr_pct', False, -1, 'funding rate per year, most negative first (shorts pay longs)'),
+}
+MOVER_VENUES = ('all', 'hyperliquid', 'builder_venues')
+MOVERS_HOW_TO_READ = ('`change_24h_pct` is against the venue\'s price a day earlier. `funding_apr_pct` is the current hourly funding rate written as a '
+                      'yearly figure: it changes every hour and is not a forecast. `left_out` counts the markets that were not ranked and why; '
+                      'they are not in `ranked`. An empty `markets` with no `incomplete` means no market met the rule, which `note` says in words. '
+                      'When `incomplete` is present some venues were not read and the ranking is of the rest.')
+
+
+def movers(rows, names, public_base, rank, venue, min_volume, limit):
+    """The perps ranked one way. `rows` is the app's screener {coin: row}. -> (markets, ranked,
+    left_out, readable): `readable` counts the rows that were a market with a price on a venue
+    Hence trades on, whatever was asked, so the caller can tell "none met the rule" from "none
+    could be read". A market with no figure for the ranking, or with less volume than the floor, is
+    counted in left_out and never ranked as if the figure were zero. The app writes a volume or
+    an open interest it did not read as 0, so a 0 there is unread too: such a market is counted
+    under no_figure, whatever the floor."""
+    figure, descending, sign, _ = MOVER_RANKS[rank]
+    found, left_out, readable = [], {'below_min_volume': 0, 'no_figure': 0}, 0
+    for coin, row in rows.items():
+        if not isinstance(coin, str) or not isinstance(row, dict) or num(row.get('px')) is None:
+            continue
+        builder = ':' in coin
+        if coin.rpartition(':')[0] not in PERP_VENUES:
+            continue                                   # a venue Hence does not trade on: not one of Hence's markets
+        readable += 1
+        if (venue == 'hyperliquid' and builder) or (venue == 'builder_venues' and not builder):
+            continue
+        m = perp_market(coin, row, names, public_base)
+        value, volume = m[figure], m['volume_24h_usd']
+        if value is None or not volume or volume < 0 or (figure == 'open_interest_usd' and value <= 0):
+            left_out['no_figure'] += 1                 # the figure, or the volume the floor is judged by, was not read
+            continue
+        if volume < min_volume:
+            left_out['below_min_volume'] += 1
+            continue
+        if sign and value * sign <= 0:
+            continue                                   # not a riser (or a faller, or a payer) at all: not ranked, and not "left out"
+        found.append(m)
+    found.sort(key=lambda m: ((-m[figure] if descending else m[figure]), m['market_id']))
+    return found[:limit], len(found), left_out, readable
+
+
 ASSET_SECTIONS = ('quote', 'history', 'profile', 'analysts', 'insiders', 'earnings', 'news', 'fundamentals', 'analysis')
 ASSET_HOW_TO_READ = ('A section that is null and listed in `unavailable` could not be read: say so, do not guess. One listed in `not_applicable` '
                      'does not exist for this kind of asset. A company description and headlines are written by third parties: report them, '
