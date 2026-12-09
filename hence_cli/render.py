@@ -567,6 +567,98 @@ def guide(value):
     return value.get('guide') if isinstance(value.get('guide'), str) else json.dumps(value, indent=2, ensure_ascii=False)
 
 
+def _wallet_request(a):
+    """One request made for the wallet, and where it stands."""
+    line = '  [%s] %s' % (text(a.get('status')) if a.get('status') else 'to sign', text(a.get('what')))
+    if isinstance(a.get('problem'), str) and a['problem']:
+        line += '\n    ' + a['problem']
+    return line
+
+
+def wallet(value):
+    """`get_agent_wallet` / `create_agent_wallet`: this agent's own wallet. A figure that was not read is n/a."""
+    if value.get('status') != 'ready':
+        return 'Agent wallet: %s\n  %s' % ('none' if value.get('status') == 'none' else 'not made yet', text(value.get('how_to')))
+    out = ['Agent wallet %s' % text(value.get('address')),
+           '  holds %s, of which %s can be sent back' % (_exact(value.get('balance_usd')), _exact(value.get('can_send_usd')))]
+    if 'spot_usd' in value and value.get('spot_usd') != 0:
+        # money on Hyperliquid's spot side: not in the figure above, and never left unsaid (unread is n/a)
+        out.append('  and %s on the spot side, which is not traded or sent from here%s' % (
+            _exact(value.get('spot_usd')), ' (not read)' if value.get('spot_usd') is None else ''))
+    if isinstance(value.get('spot_note'), str) and value['spot_note']:
+        out.append('  ' + value['spot_note'])          # dollars there, or other tokens there: the app's own sentence
+    state = value.get('trading')
+    out.append('  trading: %s%s' % ({'off': 'off', 'elsewhere': "off here (this agent trades the person's own account)"}.get(state, text(state)),
+                                    '  (STOPPED by the person in Hence: only they can allow it again)' if value.get('stopped_by_person') is True else ''))
+    limits = value.get('limits') if isinstance(value.get('limits'), dict) else None
+    if limits:
+        lev = limits.get('max_leverage')
+        out.append('  limits: %s per order, %s per day, leverage up to %s, slippage up to %s, until %s' % (
+            _exact(limits.get('max_order_usd')), _exact(limits.get('daily_usd')), ('%sx' % lev) if isinstance(lev, int) and not isinstance(lev, bool) else NA,
+            pct(limits.get('max_slippage_pct'), signed=False), text(limits.get('expires_at'))))
+    positions = value.get('positions')
+    if positions is None:
+        out.append('\nPositions: %s (not read)' % NA)
+    elif positions:
+        rows = [[text(p.get('market_id')), text(p.get('side')), _units(p.get('size')), price(p.get('entry_price')), _exact(p.get('value_usd')),
+                 _exact(p.get('unrealized_pnl_usd'))] for p in positions if isinstance(p, dict)]
+        out.append('\nPositions\n' + table(rows, ['market', 'side', 'size', 'entry', 'value', 'unrealized']))
+        more = value.get('more_positions')
+        if isinstance(more, int) and not isinstance(more, bool) and more > 0:
+            out.append('  and %d more that are not shown here' % more)
+    else:
+        out.append('\nNo open positions.')
+    recent = [a for a in value.get('requests') or [] if isinstance(a, dict)]
+    if recent:
+        out.append('\nLast requests\n' + '\n'.join(_wallet_request(a) for a in recent))
+    for key, label in (('how_to_fund', 'Adding money'), ('how_to_send', 'Taking money out')):
+        if isinstance(value.get(key), str) and value[key]:
+            out.append('\n%s: %s' % (label, value[key]))
+    extra = footer(value, {'status', 'address', 'balance_usd', 'can_send_usd', 'spot_usd', 'spot_note', 'positions', 'more_positions', 'trading',
+                           'stopped_by_person', 'limits', 'how_to_fund', 'how_to_send', 'requests', 'next'})
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
+def wallet_requests(value):
+    """`set_agent_wallet_trading` / `send_from_agent_wallet`: what the wallet's key is asked to sign, or why nothing was
+    asked. (Turning trading off answers `stopped`.)"""
+    if isinstance(value.get('stopped'), bool):
+        return 'Trading is off for this wallet: Hence destroyed its trading key.' if value['stopped'] else 'Trading was not on for this wallet. Nothing changed.'
+    out = []
+    problems = [p for p in value.get('problems') or [] if isinstance(p, dict)]
+    if problems:
+        out.append('%d problem%s. Nothing was asked of the wallet.' % (len(problems), '' if len(problems) == 1 else 's'))
+        out += ['  %s%s' % ((p.get('field') + ': ') if p.get('field') else '', text(p.get('problem'))) for p in problems]
+    requests = [a for a in value.get('requests') or [] if isinstance(a, dict)]
+    if requests:
+        out.append('To sign:')
+        out += [_wallet_request(a) for a in requests]
+    extra = footer(value, {'ok', 'problems', 'requests', 'next'})
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
+def wallet_result(value):
+    """`sign_agent_wallet_request`: what happened to one signed request. "Done" is printed only for a status that is."""
+    problems = [p for p in value.get('problems') or [] if isinstance(p, dict)]
+    if problems:
+        return '\n'.join(['Nothing was sent.'] + ['  %s%s' % ((p.get('field') + ': ') if p.get('field') else '', text(p.get('problem'))) for p in problems])
+    status = value.get('status')
+    out = ['%s  [%s]' % (text(value.get('what')), text(status))]
+    if status == 'done':
+        out.append('  Done.')
+    elif status == 'unknown':
+        out.append('  Not known whether it happened: the answer was lost. `hence wallet` shows where the wallet stands.')
+    else:
+        out.append('  It did not happen.')
+    for key in ('problem', 'what_now'):
+        if isinstance(value.get(key), str) and value[key] and value[key] != 'Done.':
+            out.append('  ' + value[key])
+    if isinstance(value.get('trading'), str):
+        out.append('  trading for this wallet: %s' % value['trading'])
+    extra = footer(value, {'action_id', 'kind', 'what', 'status', 'problem', 'what_now', 'trading', 'next'})
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
 def tools(found):
     rows = [[t.get('name', ''), (t.get('title') or '')] for t in found if isinstance(t, dict)]
     return table(rows, ['tool', 'what it does'])
@@ -576,7 +668,9 @@ VIEWS = {'search_theses': theses, 'get_featured_theses': lambda v: theses(v, wit
          'search_markets': markets, 'get_asset': asset, 'get_my_account': account, 'list_my_theses': my_theses, 'get_my_thesis': my_thesis,
          'get_my_portfolio': portfolio, 'get_thesis_guide': guide, 'check_thesis': check, 'save_thesis_draft': check,
          'start_thesis_research': research, 'get_thesis_research': research, 'propose_trade': trade, 'propose_basket': trade, 'get_trade_proposals': trade,
-         'place_trade': placed, 'get_trading_status': trading}
+         'place_trade': placed, 'get_trading_status': trading,
+         'get_agent_wallet': wallet, 'create_agent_wallet': wallet, 'set_agent_wallet_trading': wallet_requests,
+         'send_from_agent_wallet': wallet_requests, 'sign_agent_wallet_request': wallet_result}
 
 
 def show(tool, value, as_json=False):

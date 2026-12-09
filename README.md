@@ -219,6 +219,87 @@ What this server does, and does not:
 Its own switch (`HENCE_MCP_TRADING`, which must match the app's own agent trading switch) and its
 own permission, `trades:place`: a person who let an agent prepare trades has not let it place one.
 
+## A wallet of the agent's own (agent wallets)
+
+Agent trading places orders on the person's own account. An agent wallet is the step past it: a
+Hyperliquid account the agent trades instead, holding only what the person sent to it. The most
+it can lose is what is in it, whatever its limits say and whatever it is talked into.
+
+**Who holds what.** The wallet is owned by one key and by nothing else: a key the `hence`
+command makes and keeps on the agent's machine. Hence does not hold it, and the person is not
+an owner either: a wallet with a person among its owners is listed as one of that person's own
+wallets, and an agent's wallet must never be taken for theirs. What ties the wallet to the
+person is Hence's own record of it: their Stop, and the rule that its money goes only to a
+wallet of theirs. Hence can ask the wallet for something only with a signature by that key,
+and it passes on exactly three requests:
+
+- approve Hence's trading key for the wallet (the key that places its orders; it cannot send or
+  withdraw),
+- approve Hence's fee on the wallet's orders,
+- send US dollars to a wallet of the person's on Hence, and nowhere else.
+
+Hence builds each request; the command signs it. So the command reads every request before it
+signs (`hence_cli/wallet.py`): it rebuilds the request from the few values that may vary and
+compares it with what was sent, in its canonical form. Another action, another chain, an extra
+field, a fee above Hyperliquid's own ceiling, an amount or a destination other than the one
+asked for: refused, nothing signed, nothing sent.
+
+What that does and does not promise. Hence cannot move money out of the wallet: only the key
+can, and the command signs a transfer to nowhere but the address it showed or was given.
+Nobody can move it without the key: if the key file is lost or deleted, the money stays in the
+wallet, out of reach of the person and of Hence, and the person is told so before they send any.
+Hence can trade the wallet while its trading is on: the trading key that places the orders is
+Hence's, which is what agent trading is. And the command cannot know whose an address is. Hence
+names the trading key, the receiver of the fee and the wallet a send goes to. The first two are
+bounded by what they are (a trading key cannot move money; the fee has a ceiling of 0.1% of an
+order), and both are printed in full when they are approved. The third is not bounded, so a
+send is signed only for a destination that was typed in full or shown in full and confirmed.
+
+```bash
+hence wallet create                 # make the wallet and the key that owns it; prints its address
+hence wallet                        # its address, what it holds, its positions, whether it trades
+hence wallet trade --max-order 50 --daily 200   # turn its trading on within limits you choose
+hence wallet trade --off            # turn it off: Hence destroys the trading key
+hence wallet send 25                # shows where $25 would go, in full, and asks before sending
+hence wallet send 25 --to 0x… --yes # sends without asking, to the address given in full
+```
+
+- **Money goes in by a transfer inside Hyperliquid**: the person sends USDC to the wallet's
+  address from their own Hyperliquid account. Hyperliquid keeps 1 USDC of the first transfer to
+  a new address, and approves nothing for an account that has never held money, so trading
+  cannot be turned on before a first transfer. Add funds in Hence does not reach it.
+- **Trading it** is `hence trade place` (`place_trade`) as before: with the wallet's trading on,
+  this connection's orders are placed from the wallet, within the limits given to
+  `hence wallet trade`. Those limits are the agent's own guard rails; what protects the person
+  is what the wallet holds.
+- **Money comes out with `hence wallet send`**, to a wallet of the person's on Hence and nowhere
+  else. Hence says which wallet that is; the command prints the address in full and asks. With
+  `--yes` nobody is asked, so the destination must be given in full with `--to`, and the request
+  is refused unless it sends to exactly that address. A short tag (`0x12ab-cd34`) only picks one
+  of several wallets: it is eight characters of forty, never a check. An agent should have its
+  person confirm the address once before it uses `--yes`.
+- **Money on Hyperliquid's spot side is shown, not used.** The wallet trades and sends from its
+  perpetuals account. A transfer that lands on the spot side is reported (`spot_usd`, and a line
+  in `hence wallet`) and is never called an empty wallet; moving it across is not built yet.
+- **The person can stop it** in Hence (Settings, Connected agents). Their Stop holds every
+  wallet of that agent, not one: none of them can be turned on again from here, a new wallet
+  included, and an approval already asked for is not sent. Only they can allow it again. Sending
+  money back to them is never held.
+- **The key** is in `wallet-keys.json` beside the sign-in, readable only by its owner, one per
+  server address. It is never sent and never printed, and it is never replaced: a key file that
+  cannot be read is an error, not "no key". Keep it, and keep a copy somewhere safe: it is the
+  only thing that can move the wallet's money. With the file and a sign-in as the same person,
+  any machine reaches the wallet; without the file, nobody does.
+- **A failure is never a result.** A balance that was not read prints `n/a`. A request whose
+  answer was lost is `unknown`, never `done`.
+
+The five tools behind the command (`get_agent_wallet`, `create_agent_wallet`,
+`set_agent_wallet_trading`, `send_from_agent_wallet`, `sign_agent_wallet_request`) are answered
+only with `HENCE_MCP_WALLETS=1`, take the permission agent trading takes (`trades:place`), and
+are never listed in `tools/list`: each needs a key kept in a file, which an assistant in a chat
+does not have. This server carries the request one way and the signature the other; it holds no
+key and passes a request on untouched or not at all.
+
 ## Cards inside the chat
 
 In a host that supports MCP Apps (Claude, Claude Desktop, VS Code Copilot and others), a
@@ -324,6 +405,10 @@ hence trade list                    # the trades prepared from this terminal
 hence trade limits                  # whether agent trading is on, its limits, and what was placed
 hence trade place perp:BTC long 200 --leverage 3   # place a REAL order now (agent trading; asks first; --id to retry)
 hence trade close perp:BTC [100]    # reduce a position, or close all of it (agent trading; asks first)
+hence wallet                        # this agent's own wallet: address, balance, whether it trades
+hence wallet create                 # make one: an account only this agent trades, holding only what is sent to it
+hence wallet trade --max-order 50 --daily 200   # turn its trading on within limits you choose (--off turns it off)
+hence wallet send 25                # send money from it back to your own Hence wallet (shows the address, then asks)
 hence tools                         # everything the server offers right now
 hence call <tool> --arg key=value   # any tool by name
 ```
@@ -511,6 +596,7 @@ docker build -t hence-mcp-server . && docker run --rm -p 127.0.0.1:4340:4340 -e 
 | `HENCE_MCP_SPOT_FIGURES` | `1` | `0` withdraws spot token prices, volume, liquidity and market cap (identity and link stay) |
 | `HENCE_MCP_TRADES` | `0` | Strictly `1` offers `propose_trade`, `propose_basket` and `get_trade_proposals`. Needs sign-in on, and the app's `AGENT_TRADES_ACTIVE=1` |
 | `HENCE_MCP_TRADING` | `0` | Strictly `1` offers `get_trading_status` and `place_trade` (agent trading: real orders within the person's limits) and asks for `trades:place` at sign-in. Needs sign-in on, and the app's agent trading switch on |
+| `HENCE_MCP_WALLETS` | `0` | Strictly `1` answers the five agent wallet tools behind `hence wallet` (never listed). Needs `HENCE_MCP_TRADING=1`, and the app's agent wallet switch on |
 | `HENCE_MCP_RESOURCE` | `https://mcp.hence.markets/mcp` | This server's own address. A credential is issued for exactly this address |
 | `HENCE_AUTH_ISSUER` | `https://app.hence.markets` | Who signs people in |
 
@@ -538,6 +624,10 @@ the tool list and on the source itself: two modules may talk to the network, one
 send a `GET`, and the other can reach only the paths it lists. Adding a path is a decision
 made on purpose. CI also builds the image
 and runs `scripts/test_container.sh` against it.
+
+The command's signer (`hence_cli/p256.py`) is pinned to RFC 6979's published vectors, and to the
+signatures the Hence app's own verifier accepts over the requests the app builds: the same
+values are pinned in the app's tests, so the two cannot drift apart unnoticed.
 
 ## Layout
 

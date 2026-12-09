@@ -244,6 +244,9 @@ class _Account:
     def post(self, path, payload):
         return self._auth.post(self._grant, path, payload)
 
+    def wallet(self, op, payload):
+        return self._auth.wallet(self._grant, op, payload)
+
 
 def _refusal(sentence):
     return {'content': [{'type': 'text', 'text': sentence}], 'isError': True}

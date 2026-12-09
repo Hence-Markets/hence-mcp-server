@@ -1141,6 +1141,126 @@ def get_trading_status(args, up, account):
     return out
 
 
+# ── an agent's own wallet ────────────────────────────────────────────────────────────────────
+# A Hyperliquid account the agent trades instead of its person's, holding only what was sent to
+# it. The wallet is owned at Privy by a key the AGENT keeps and by nothing else (the person is
+# not an owner); neither this server nor Hence holds that key. Every tool here names the wallet by that key's public half,
+# and the two that change anything answer with requests for the key to sign. This server carries
+# the request one way and the signature the other, and reads neither: what a request says is
+# checked by the one who signs it. Answered only while config.wallets_active(), and never listed
+# (see WALLET_TOOLS).
+
+_PUBLIC_KEY = {'type': 'string', 'maxLength': 200, 'pattern': '^[A-Za-z0-9+/]{1,198}={0,2}$',
+               'description': 'The wallet\'s key, public half: base64 of the DER SubjectPublicKeyInfo of a P-256 key. `hence wallet` sends it.'}
+GET_WALLET = {'type': 'object', 'additionalProperties': False, 'required': ['public_key'], 'properties': {'public_key': _PUBLIC_KEY}}
+CREATE_WALLET = GET_WALLET
+WALLET_TRADING = {
+    'type': 'object', 'additionalProperties': False, 'required': ['public_key'],
+    'properties': {
+        'public_key': _PUBLIC_KEY,
+        'on': {'type': 'boolean', 'description': 'False turns the wallet\'s trading off (Hence destroys its trading key). Default true.'},
+        'limits': {'type': 'object', 'additionalProperties': False,
+                   'description': 'Required to turn trading on. Hence refuses values outside its own bounds and says which.',
+                   'properties': {
+                       'max_order_usd': {'type': 'number', 'description': 'The largest order, as a position value in US dollars.'},
+                       'daily_usd': {'type': 'number', 'description': 'The total opened in a rolling 24 hours.'},
+                       'max_leverage': {'type': 'integer', 'description': 'The highest leverage.'},
+                       'max_slippage_pct': {'type': 'number', 'description': 'The most an order may pay past the market price, in percent.'},
+                       'days': {'type': 'integer', 'description': 'How many days trading stays on.'}}},
+    },
+}
+WALLET_SEND = {
+    'type': 'object', 'additionalProperties': False, 'required': ['public_key', 'amount_usd'],
+    'properties': {
+        'public_key': _PUBLIC_KEY,
+        'amount_usd': {'type': 'number', 'exclusiveMinimum': 0, 'description': 'US dollars to send back to the person, to the cent.'},
+        'to': {'type': 'string', 'maxLength': 42, 'pattern': '^0x([0-9a-fA-F]{4}-[0-9a-fA-F]{4}|[0-9a-fA-F]{40})$',
+               'description': 'Which of the PERSON\'S wallets on Hence: its short tag as get_my_account shows it (0x12ab-cd34), or the address. '
+                              'Left out when they have one. Money from this wallet goes nowhere else.'},
+    },
+}
+WALLET_SIGN = {
+    'type': 'object', 'additionalProperties': False, 'required': ['public_key', 'action_id', 'signature'],
+    'properties': {
+        'public_key': _PUBLIC_KEY,
+        'action_id': {'type': 'string', 'pattern': '^wa_[A-Za-z0-9_-]{1,64}$', 'description': 'The request, as it was handed out.'},
+        'signature': {'type': 'string', 'maxLength': 200, 'pattern': '^[A-Za-z0-9+/]{1,198}={0,2}$',
+                      'description': 'The key\'s signature over that request: base64 of a DER ECDSA P-256 signature over its canonical form.'},
+    },
+}
+_KEY_RE = re.compile(r'^[A-Za-z0-9+/]{1,198}={0,2}$')
+_SEND_TO_RE = re.compile(r'^0x([0-9a-fA-F]{4}-[0-9a-fA-F]{4}|[0-9a-fA-F]{40})$')
+_LIMIT_KEYS = ('max_order_usd', 'daily_usd', 'max_leverage', 'max_slippage_pct', 'days')
+
+
+def _wallet_key(args, schema):
+    _unknown_keys(args, schema)
+    key = args.get('public_key')
+    if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+        raise ToolError('`public_key` is required: the wallet\'s P-256 public key as base64 of its DER SubjectPublicKeyInfo. '
+                        'The `hence` command line makes and sends it (`hence wallet`).')
+    return key
+
+
+def _wallet_answer(data, read, what):
+    """The app's answer, read by `read`. The one refusal every wallet call can get as a plain answer is a
+    public key the app could not read: that is said in the app's own words."""
+    if isinstance(data, dict) and data.get('ok') is False and isinstance(data.get('problems'), list) and read is not shape.wallet_requests \
+            and read is not shape.wallet_result:
+        said = [shape.text(p.get('problem'), 400) for p in data['problems'] if isinstance(p, dict) and shape.text(p.get('problem'))]
+        if said:
+            raise ToolError(' '.join(said))
+    out = read(data)
+    if out is None:
+        raise appauth.Unavailable('Hence gave an answer that could not be read (%s)' % what)
+    return out
+
+
+def get_agent_wallet(args, up, account):
+    return _wallet_answer(account.wallet('read', {'public_key': _wallet_key(args, GET_WALLET)}), shape.agent_wallet, 'agent wallet')
+
+
+def create_agent_wallet(args, up, account):
+    return _wallet_answer(account.wallet('create', {'public_key': _wallet_key(args, CREATE_WALLET)}), shape.agent_wallet, 'agent wallet')
+
+
+def set_agent_wallet_trading(args, up, account):
+    key = _wallet_key(args, WALLET_TRADING)
+    if not _boolean(args, 'on', True):
+        if args.get('limits') is not None:
+            raise ToolError('`limits` goes with turning trading on. Leave it out with `on` false.')
+        return _wallet_answer(account.wallet('trading-off', {'public_key': key}), shape.wallet_trading_off, 'agent wallet')
+    limits = args.get('limits')
+    if not isinstance(limits, dict) or any(k not in _LIMIT_KEYS for k in limits):
+        raise ToolError('`limits` is required to turn trading on: an object with %s.' % ', '.join(_LIMIT_KEYS))
+    return _wallet_answer(account.wallet('trading', {'public_key': key, 'limits': limits}), shape.wallet_requests, 'agent wallet')
+
+
+def send_from_agent_wallet(args, up, account):
+    key = _wallet_key(args, WALLET_SEND)
+    amount = args.get('amount_usd')
+    if shape._positive(amount) is None:
+        raise ToolError('`amount_usd` must be a number of US dollars above 0.')
+    body = {'public_key': key, 'amount': amount}
+    to = args.get('to')
+    if to is not None:
+        if not isinstance(to, str) or not _SEND_TO_RE.fullmatch(to):
+            raise ToolError('`to` is one of the person\'s wallets on Hence: its short tag (0x12ab-cd34) or its address.')
+        body['to'] = to.lower()
+    return _wallet_answer(account.wallet('send', body), shape.wallet_requests, 'agent wallet')
+
+
+def sign_agent_wallet_request(args, up, account):
+    key = _wallet_key(args, WALLET_SIGN)
+    action_id, signature = args.get('action_id'), args.get('signature')
+    if not isinstance(action_id, str) or not shape.WALLET_ACTION_RE.fullmatch(action_id):
+        raise ToolError('`action_id` is the request\'s id, as it was handed out (wa_...).')
+    if not isinstance(signature, str) or not _KEY_RE.fullmatch(signature):
+        raise ToolError('`signature` is the key\'s signature over the request: base64 of a DER ECDSA signature.')
+    return _wallet_answer(account.wallet('submit', {'public_key': key, 'action_id': action_id, 'signature': signature}), shape.wallet_result,
+                          'agent wallet')
+
+
 def _tool(name, title, description, schema, handler, scope=None, writes=False, unread=None, destructive=False):
     tool = {
         'name': name, 'title': title, 'description': description, 'inputSchema': schema,
@@ -1320,6 +1440,44 @@ TRADING_TOOLS = [
           unread='Hence did not confirm the order. Ask again with the same client_order_id: it reaches the same order, never a second one.'),
 ]
 
+# Answered only while config.wallets_active(), and NOT in tools/list. Each needs the public half
+# of a key the agent keeps in a file, and the two that change anything need that key's signature:
+# the `hence` command line does both, an assistant in a chat can do neither, and a wallet made with
+# a key nobody kept would hold money nobody could reach: that key is the wallet's only owner.
+# So a chat is never offered them; the command line calls them by name. They take the
+# permission agent trading takes (trades:place): the wallet is traded through that same path.
+WALLET_TOOLS = [
+    _tool('get_agent_wallet', 'This agent\'s own wallet',
+          'The wallet this agent trades instead of its person\'s account, if it has one: its address, what it holds, what can be sent '
+          'back, its positions, whether trading is on and within what limits, and the last requests made for it. For the `hence` '
+          'command line (`hence wallet`). A null figure was not read: it is not zero.',
+          GET_WALLET, get_agent_wallet, scope='trades:place', unread='The wallet was not read.'),
+    _tool('create_agent_wallet', 'Make this agent a wallet of its own',
+          'Makes a Hyperliquid account for this agent alone, owned by the key whose public half is sent and by nothing else: if '
+          'that key is lost, nobody can move what the wallet holds, and the person is told so before they send money. It holds '
+          'nothing until the person sends money to it. Asked again with the same key it is the same wallet. For the `hence` command '
+          'line (`hence wallet create`), which keeps the key.',
+          CREATE_WALLET, create_agent_wallet, scope='trades:place', writes=True,
+          unread='Hence did not confirm the wallet. Ask again with the same key: it reaches the same wallet, never a second one.'),
+    _tool('set_agent_wallet_trading', 'Turn the wallet\'s trading on or off',
+          'On: Hence makes a trading key for the wallet and answers with the requests the wallet\'s key must sign (approve that key, and '
+          'Hence\'s fee). Nothing is on until they are signed and sent with sign_agent_wallet_request. Off: Hence destroys the trading '
+          'key at once. For the `hence` command line (`hence wallet trade`).',
+          WALLET_TRADING, set_agent_wallet_trading, scope='trades:place', writes=True,
+          unread='Hence did not confirm that. Read the wallet before asking again.'),
+    _tool('send_from_agent_wallet', 'Send money from the wallet back to the person',
+          'Prepares sending US dollars from the wallet to one of the PERSON\'S own wallets on Hence, and nowhere else: answers with the '
+          'request the wallet\'s key must sign. Nothing moves until it is signed and sent with sign_agent_wallet_request. For the '
+          '`hence` command line (`hence wallet send`).',
+          WALLET_SEND, send_from_agent_wallet, scope='trades:place', writes=True,
+          unread='Hence did not confirm that. Nothing was sent; read the wallet before asking again.'),
+    _tool('sign_agent_wallet_request', 'Send the wallet key\'s signature over a request',
+          'Sends one request the wallet\'s key has signed: Hence checks the signature, has the wallet sign, and sends the result to '
+          'Hyperliquid. A send cannot be undone. For the `hence` command line.',
+          WALLET_SIGN, sign_agent_wallet_request, scope='trades:place', writes=True, destructive=True,
+          unread='Hence did not confirm that. Read the wallet (`hence wallet`) to see whether it happened before sending it again.'),
+]
+
 # Said in propose_trade's description only while place_trade is offered: a description that names
 # a tool the server does not offer sends a model to call it and be told it does not exist.
 PLACE_DIRECTLY = ' If the person has turned on agent trading in Hence and wants a perpetual order done now, place_trade places it directly.'
@@ -1338,7 +1496,9 @@ def listed():
 
 
 def find(name):
-    return next((t for t in listed() if t['name'] == name), None)
+    """A tool that can be called right now: the ones listed, and with config.wallets_active the wallet tools,
+    which are answered and never listed (WALLET_TOOLS says why)."""
+    return next((t for t in listed() + (WALLET_TOOLS if config.wallets_active() else []) if t['name'] == name), None)
 
 
 def public_definition(tool):

@@ -61,6 +61,15 @@ ACCOUNT_PATTERNS = (re.compile(r'^/api/agents/v1/theses/%s(/performance|/best-vi
 ORDER_PATH = '/api/agents/v1/trading/orders'
 WRITE_PATHS = ('/api/agents/v1/theses/check', '/api/agents/v1/theses/drafts', '/api/agents/v1/research',
                '/api/agents/v1/trades/proposals', ORDER_PATH)
+# An agent's own wallet (offered only with config.wallets_active): a Hyperliquid account the
+# agent trades instead of its person's. Still only words from here, and still no key: the
+# wallet is owned at Privy by a key the AGENT keeps and by nothing else: not by the person, this
+# server or Hence. The app builds every request the wallet is asked to sign (approve Hence's trading
+# key, approve Hence's fee, send USDC back to the person's own wallet); the agent signs it with
+# its key; this server carries the request one way and the signature the other. Every call is
+# a POST, because every call names the wallet by the agent's public key.
+WALLET_PATH = '/api/agents/v1/wallet'
+WALLET_OPS = ('read', 'create', 'trading', 'trading-off', 'send', 'submit')
 # what Hence may answer "no" with, in words meant for the person's agent
 REFUSALS = (400, 403, 404, 409, 413, 422)
 
@@ -213,6 +222,15 @@ class AppAuth:
         body is part of what is signed."""
         if path not in WRITE_PATHS:
             raise ValueError('not a path this server may send to')
+        body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
+        return self._answer(*self._call('POST', path, grant, body))
+
+    def wallet(self, grant, op, payload):
+        """One operation on the agent's own wallet, under a connection. Only the operations in
+        WALLET_OPS exist; each has one fixed path. The body is part of what is signed."""
+        if op not in WALLET_OPS:
+            raise ValueError('not a wallet operation')
+        path = WALLET_PATH + ('' if op == 'read' else '/' + op)
         body = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
         return self._answer(*self._call('POST', path, grant, body))
 

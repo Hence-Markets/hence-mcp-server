@@ -113,6 +113,16 @@ def trading_active():
     return accounts_active() and _env('HENCE_MCP_TRADING', '0') == '1'
 
 
+def wallets_active():
+    """Whether an agent can make and use a wallet of its own: a Hyperliquid account it trades
+    instead of its person's, holding only what was sent to it. Needs agent trading on (the
+    same trading key places its orders) and its own switch, which must match the app's
+    (AGENT_WALLETS_ACTIVE there). Its tools are answered but never LISTED (tools.WALLET_TOOLS):
+    each needs a signature by a key the agent keeps in a file, which the `hence` command line
+    can do and an assistant in a chat cannot."""
+    return trading_active() and _env('HENCE_MCP_WALLETS', '0') == '1'
+
+
 def resource():
     """This server's own canonical address. A person's credential is issued for exactly this
     address, and a credential issued for any other is refused."""
