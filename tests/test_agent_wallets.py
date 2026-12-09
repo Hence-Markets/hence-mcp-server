@@ -1,8 +1,9 @@
 """Agent wallets: an agent gets a Hyperliquid account of its own, holding only what was sent to
 it (`hence wallet`, and the five tools behind it).
 
-The wallet is owned by a key the command line makes and keeps, and by the person. Hence builds
-every request the wallet is asked to sign; the command line signs it. What these pin, in the
+The wallet is owned by a key the command line makes and keeps, and by nothing else: the person
+is not an owner, so a lost key file is money nobody can move, and that is said before any is
+sent. Hence builds every request the wallet is asked to sign; the command line signs it. What these pin, in the
 order a mistake would cost money:
 
   * the key signs three things and nothing else. A request for any other action, chain, field,
@@ -960,7 +961,11 @@ class Command(unittest.TestCase):
         public = p256.public_key(self.keys.get(SERVER))
         self.assertEqual(self.app.sent, [('create', {'public_key': public})])
         self.assertIn('A key for this wallet was made and kept in %s.' % self.keys.path, err)
-        self.assertIn('Keep that file: with it gone, the money in the wallet can be reached only by you, through Hence.', err)
+        # the key is the wallet's only owner, and that is said plainly every time a wallet is made: nobody is named
+        # as able to reach the money without the file
+        self.assertIn('This wallet is owned by the key in %s and by nothing else. Keep that file, and a copy of it somewhere safe: if it is '
+                      'lost or deleted, nobody can move the money in the wallet, not you and not Hence.' % self.keys.path, err)
+        self.assertNotRegex(err, r'(?i)and by your|through Hence|reached only by')
         for said in ('Agent wallet ' + Hence.ADDRESS, 'holds $250.00, of which $250.00 can be sent back', 'trading: off', 'No open positions.',
                      'Adding money: Money reaches this wallet only by a transfer INSIDE Hyperliquid'):
             self.assertIn(said, out, said)
@@ -1231,17 +1236,23 @@ class Documented(unittest.TestCase):
     def test_the_readme_says_who_holds_what(self):
         text = ' '.join(self.read('README.md').split())
         for said in ('hence wallet create', '`HENCE_MCP_WALLETS`', 'never listed', 'wallet-keys.json', 'approve Hence\'s trading key',
-                     'send US dollars to a wallet of the person\'s', 'Hence holds neither',
+                     'send US dollars to a wallet of the person\'s', 'owned by one key and by nothing else', 'Hence does not hold it',
+                     'the person is not an owner', 'Nobody can move it without the key', 'without the file, nobody does',
                      # what is promised and what is not
                      'Hence cannot move money out of the wallet', 'Hence can trade the wallet while its trading is on',
                      'the command cannot know whose an address is', 'the destination must be given in full with `--to`',
                      'never a check', 'is never called an empty wallet', 'Their Stop holds every wallet of that agent'):
             self.assertIn(said, text, said)
         self.assertNotIn('hence wallet send 25 --yes', text)
+        # nothing in the repository still says the person can reach the wallet's money by themselves
+        for name in ('README.md', 'skills/hence/SKILL.md', 'hence_cli/wallet.py', 'hence_cli/main.py', 'gateway/tools.py', 'gateway/appauth.py'):
+            said = ' '.join(self.read(name).split())
+            self.assertNotRegex(said, r'(?i)either of whom|signature by one of the two|two owners|and by the person|and by your Hence account|reached only by|reachable only by|only its person could reach', name)
 
     def test_the_skill_says_when_a_wallet_is_for(self):
         text = ' '.join(self.read('skills/hence/SKILL.md').split())
         for said in ('hence wallet create', 'hence wallet trade', 'hence wallet send', 'only what was sent to it', 'Only the person can add money',
+                     'they hear the risk first', 'nobody can move the money, not them and not Hence', 'It is the wallet\'s only owner',
                      'Never use `--yes` with an address the person has not confirmed', 'Never call that wallet empty',
                      'from this wallet or by making another'):
             self.assertIn(said, text, said)

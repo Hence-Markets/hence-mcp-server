@@ -63,8 +63,8 @@ WRITE_PATHS = ('/api/agents/v1/theses/check', '/api/agents/v1/theses/drafts', '/
                '/api/agents/v1/trades/proposals', ORDER_PATH)
 # An agent's own wallet (offered only with config.wallets_active): a Hyperliquid account the
 # agent trades instead of its person's. Still only words from here, and still no key: the
-# wallet is owned at Privy by a key the AGENT keeps and by the person, never by this server or
-# by Hence. The app builds every request the wallet is asked to sign (approve Hence's trading
+# wallet is owned at Privy by a key the AGENT keeps and by nothing else: not by the person, this
+# server or Hence. The app builds every request the wallet is asked to sign (approve Hence's trading
 # key, approve Hence's fee, send USDC back to the person's own wallet); the agent signs it with
 # its key; this server carries the request one way and the signature the other. Every call is
 # a POST, because every call names the wallet by the agent's public key.

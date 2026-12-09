@@ -402,8 +402,10 @@ def _wallet(ns, server, store, sender, out, err, stdin, confirm, clock, keys, sl
                            'to it. `hence wallet` shows the wallet this terminal does hold.' % keys.path)
         print(render.show('get_agent_wallet', answer, as_json=ns.json), file=out)
         if answer.get('status') == 'ready':
-            print('This wallet is owned by the key in %s and by your Hence account. Keep that file: with it gone, the money in the '
-                  'wallet can be reached only by you, through Hence.' % keys.path, file=err)
+            # The key is the wallet's ONLY owner (the person is not one), so this is said every time, with no softening:
+            # there is nobody to ask for the money once the file is gone.
+            print('This wallet is owned by the key in %s and by nothing else. Keep that file, and a copy of it somewhere safe: '
+                  'if it is lost or deleted, nobody can move the money in the wallet, not you and not Hence.' % keys.path, file=err)
         return 0 if answer.get('status') == 'ready' else 1
     key = keys.get(server)
     if key is None:

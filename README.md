@@ -225,10 +225,13 @@ Agent trading places orders on the person's own account. An agent wallet is the 
 Hyperliquid account the agent trades instead, holding only what the person sent to it. The most
 it can lose is what is in it, whatever its limits say and whatever it is talked into.
 
-**Who holds what.** The wallet is owned by two parties, either of whom can authorise it: a key
-the `hence` command makes and keeps on the agent's machine, and the person's own Hence account.
-Hence holds neither. It can ask the wallet for something only with a signature by one of the
-two, and it passes on exactly three requests:
+**Who holds what.** The wallet is owned by one key and by nothing else: a key the `hence`
+command makes and keeps on the agent's machine. Hence does not hold it, and the person is not
+an owner either: a wallet with a person among its owners is listed as one of that person's own
+wallets, and an agent's wallet must never be taken for theirs. What ties the wallet to the
+person is Hence's own record of it: their Stop, and the rule that its money goes only to a
+wallet of theirs. Hence can ask the wallet for something only with a signature by that key,
+and it passes on exactly three requests:
 
 - approve Hence's trading key for the wallet (the key that places its orders; it cannot send or
   withdraw),
@@ -241,8 +244,10 @@ compares it with what was sent, in its canonical form. Another action, another c
 field, a fee above Hyperliquid's own ceiling, an amount or a destination other than the one
 asked for: refused, nothing signed, nothing sent.
 
-What that does and does not promise. Hence cannot move money out of the wallet: only the two
-owners can, and the command signs a transfer to nowhere but the address it showed or was given.
+What that does and does not promise. Hence cannot move money out of the wallet: only the key
+can, and the command signs a transfer to nowhere but the address it showed or was given.
+Nobody can move it without the key: if the key file is lost or deleted, the money stays in the
+wallet, out of reach of the person and of Hence, and the person is told so before they send any.
 Hence can trade the wallet while its trading is on: the trading key that places the orders is
 Hence's, which is what agent trading is. And the command cannot know whose an address is. Hence
 names the trading key, the receiver of the fee and the wallet a send goes to. The first two are
@@ -282,8 +287,9 @@ hence wallet send 25 --to 0x… --yes # sends without asking, to the address giv
   money back to them is never held.
 - **The key** is in `wallet-keys.json` beside the sign-in, readable only by its owner, one per
   server address. It is never sent and never printed, and it is never replaced: a key file that
-  cannot be read is an error, not "no key". Keep it. With it gone the wallet's money can be
-  reached only by the person, through Hence.
+  cannot be read is an error, not "no key". Keep it, and keep a copy somewhere safe: it is the
+  only thing that can move the wallet's money. With the file and a sign-in as the same person,
+  any machine reaches the wallet; without the file, nobody does.
 - **A failure is never a result.** A balance that was not read prints `n/a`. A request whose
   answer was lost is `unknown`, never `done`.
 

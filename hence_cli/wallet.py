@@ -1,14 +1,16 @@
 """An agent wallet's key: where it is kept, and the only things it signs.
 
 An agent wallet is a Hyperliquid account this agent trades instead of its person's, holding
-only what was sent to it. It is owned, at Privy, by a key made HERE and by the person. Hence
-holds neither: it can ask the wallet for something only with a signature by one of the two.
-That makes this file the place where the wallet's safety is decided, in two ways.
+only what was sent to it. It is owned, at Privy, by a key made HERE and by nothing else: Hence
+does not hold the key, and the person is not an owner (a wallet with a person among its owners
+is listed as one of that person's own wallets). Hence can ask the wallet for something only
+with a signature by this key. That makes this file the place where the wallet's safety is
+decided, in two ways.
 
   1. The key. One per server address, in wallet-keys.json beside the sign-in, readable only
      by its owner. It is never sent anywhere, never printed, and never replaced: a key file
-     that cannot be read is an error, not "no key", because making a new one over it would
-     leave the wallet's money reachable only by its person.
+     that cannot be read is an error, not "no key", because the key is the wallet's only
+     owner: a new one made over it would leave the wallet's money out of anyone's reach.
 
   2. What the key signs. Hence builds each request and this command signs it, so a request
      is read here before it is signed, against the only three things an agent wallet is ever

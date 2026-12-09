@@ -202,7 +202,10 @@ exists only through the `hence` command, which makes and keeps the key that owns
 1. **Make one only when the person asks for it** ("give the agent its own wallet", "trade from
    a separate account"). `hence wallet create` prints its address. It is the same wallet every
    time you run it.
-2. **Only the person can add money.** Give them the address and say exactly this: send USDC to
+2. **Only the person can add money, and they hear the risk first.** Before you give them the
+   address, tell them exactly this: only the key file on this machine can move the money in this
+   wallet; if that file is lost or deleted, nobody can move the money, not them and not Hence.
+   Then give them the address and say exactly this: send USDC to
    it from their own Hyperliquid account (a transfer inside Hyperliquid). A deposit from an
    exchange, a card or another chain does not reach it, and Hyperliquid keeps 1 USDC of the
    first transfer. Do not suggest any other way, and do not say money has arrived until
@@ -223,8 +226,10 @@ exists only through the `hence` command, which makes and keeps the key that owns
    request that came back `unknown` may or may not have happened: read the wallet before doing
    anything again. What the wallet holds is not in `hence portfolio`.
 6. **Never read, print, copy or move the key file** (`wallet-keys.json` beside the sign-in), and
-   never sign anything with it yourself. If the command refuses to sign a request, stop and tell
-   the person what it said.
+   never sign anything with it yourself. It is the wallet's only owner. Keeping a copy of it
+   somewhere safe is the person's to do: tell them where the file is (`hence wallet create`
+   prints the path), never do it for them. If the command refuses to sign a request, stop and
+   tell the person what it said.
 
 ## Signing in
 

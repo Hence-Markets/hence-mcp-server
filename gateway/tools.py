@@ -1143,8 +1143,8 @@ def get_trading_status(args, up, account):
 
 # ── an agent's own wallet ────────────────────────────────────────────────────────────────────
 # A Hyperliquid account the agent trades instead of its person's, holding only what was sent to
-# it. The wallet is owned at Privy by a key the AGENT keeps and by the person; neither this
-# server nor Hence can use it alone. Every tool here names the wallet by that key's public half,
+# it. The wallet is owned at Privy by a key the AGENT keeps and by nothing else (the person is
+# not an owner); neither this server nor Hence holds that key. Every tool here names the wallet by that key's public half,
 # and the two that change anything answer with requests for the key to sign. This server carries
 # the request one way and the signature the other, and reads neither: what a request says is
 # checked by the one who signs it. Answered only while config.wallets_active(), and never listed
@@ -1443,8 +1443,8 @@ TRADING_TOOLS = [
 # Answered only while config.wallets_active(), and NOT in tools/list. Each needs the public half
 # of a key the agent keeps in a file, and the two that change anything need that key's signature:
 # the `hence` command line does both, an assistant in a chat can do neither, and a wallet made with
-# a key nobody kept would hold money only its person could reach, through a screen Hence has not
-# built yet. So a chat is never offered them; the command line calls them by name. They take the
+# a key nobody kept would hold money nobody could reach: that key is the wallet's only owner.
+# So a chat is never offered them; the command line calls them by name. They take the
 # permission agent trading takes (trades:place): the wallet is traded through that same path.
 WALLET_TOOLS = [
     _tool('get_agent_wallet', 'This agent\'s own wallet',
@@ -1453,7 +1453,8 @@ WALLET_TOOLS = [
           'command line (`hence wallet`). A null figure was not read: it is not zero.',
           GET_WALLET, get_agent_wallet, scope='trades:place', unread='The wallet was not read.'),
     _tool('create_agent_wallet', 'Make this agent a wallet of its own',
-          'Makes a Hyperliquid account for this agent alone, owned by the key whose public half is sent and by the person. It holds '
+          'Makes a Hyperliquid account for this agent alone, owned by the key whose public half is sent and by nothing else: if '
+          'that key is lost, nobody can move what the wallet holds, and the person is told so before they send money. It holds '
           'nothing until the person sends money to it. Asked again with the same key it is the same wallet. For the `hence` command '
           'line (`hence wallet create`), which keeps the key.',
           CREATE_WALLET, create_agent_wallet, scope='trades:place', writes=True,
