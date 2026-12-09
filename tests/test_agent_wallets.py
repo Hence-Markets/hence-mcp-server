@@ -1248,13 +1248,16 @@ class Documented(unittest.TestCase):
         for name in ('README.md', 'skills/hence/SKILL.md', 'hence_cli/wallet.py', 'hence_cli/main.py', 'gateway/tools.py', 'gateway/appauth.py'):
             said = ' '.join(self.read(name).split())
             self.assertNotRegex(said, r'(?i)either of whom|signature by one of the two|two owners|and by the person|and by your Hence account|reached only by|reachable only by|only its person could reach', name)
+            # the first real transfer (2026-12-09) arrived whole: Hyperliquid charges the SENDER the dollar on top
+            self.assertNotRegex(said, r'(?i)keeps 1 USDC', name)
 
     def test_the_skill_says_when_a_wallet_is_for(self):
         text = ' '.join(self.read('skills/hence/SKILL.md').split())
         for said in ('hence wallet create', 'hence wallet trade', 'hence wallet send', 'only what was sent to it', 'Only the person can add money',
                      'they hear the risk first', 'nobody can move the money, not them and not Hence', 'It is the wallet\'s only owner',
                      'Never use `--yes` with an address the person has not confirmed', 'Never call that wallet empty',
-                     'from this wallet or by making another'):
+                     'from this wallet or by making another', 'in Hence (Add funds, then Transfer)',
+                     'Hyperliquid charges the sender 1 USDC on top of the amount'):
             self.assertIn(said, text, said)
         # the skill never shows a send that asks nobody without the address it goes to
         self.assertNotRegex(text, r'hence wallet send \S+ --yes')

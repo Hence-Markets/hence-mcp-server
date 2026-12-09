@@ -206,9 +206,10 @@ exists only through the `hence` command, which makes and keeps the key that owns
    address, tell them exactly this: only the key file on this machine can move the money in this
    wallet; if that file is lost or deleted, nobody can move the money, not them and not Hence.
    Then give them the address and say exactly this: send USDC to
-   it from their own Hyperliquid account (a transfer inside Hyperliquid). A deposit from an
-   exchange, a card or another chain does not reach it, and Hyperliquid keeps 1 USDC of the
-   first transfer. Do not suggest any other way, and do not say money has arrived until
+   it in Hence (Add funds, then Transfer) or from another Hyperliquid account (a transfer inside
+   Hyperliquid). A deposit from an exchange, a card or another chain does not reach it. For the
+   first transfer to a new address, Hyperliquid charges the sender 1 USDC on top of the amount.
+   Do not suggest any other way, and do not say money has arrived until
    `hence wallet` shows it. If it shows money "on the spot side", the money arrived but cannot
    be traded or sent from here yet: tell the person exactly that. Never call that wallet empty.
 3. **Turn trading on after money has arrived**: `hence wallet trade --max-order <dollars>
