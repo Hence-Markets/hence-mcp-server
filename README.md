@@ -265,9 +265,11 @@ hence wallet send 25 --to 0x… --yes # sends without asking, to the address giv
 ```
 
 - **Money goes in by a transfer inside Hyperliquid**: the person sends USDC to the wallet's
-  address from their own Hyperliquid account. Hyperliquid keeps 1 USDC of the first transfer to
-  a new address, and approves nothing for an account that has never held money, so trading
-  cannot be turned on before a first transfer. Add funds in Hence does not reach it.
+  address in Hence (Add funds, then Transfer) or from another Hyperliquid account. For the first
+  transfer to a new address, Hyperliquid charges the sender 1 USDC on top of the amount: send $6
+  and $6 arrives. Hyperliquid approves nothing for an account that has never held money, so
+  trading cannot be turned on before a first transfer. A deposit from an exchange, a card or
+  another chain does not reach it.
 - **Trading it** is `hence trade place` (`place_trade`) as before: with the wallet's trading on,
   this connection's orders are placed from the wallet, within the limits given to
   `hence wallet trade`. Those limits are the agent's own guard rails; what protects the person
