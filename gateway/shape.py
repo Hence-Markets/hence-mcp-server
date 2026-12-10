@@ -1484,6 +1484,197 @@ def wallet_result(data):
     return out
 
 
+# ── a wallet Hence runs for the agent (config.wallets_run_by_hence) ─────────────────────────
+# The second kind of agent wallet. The agent holds no key: Hence's server signs for the wallet,
+# inside rules its wallet provider enforces (approve Hence's trading key and fee, set the account
+# mode, and send money only to the person's own wallets on Hence). So there is nothing here to
+# sign or carry, and these answers go to a chat as well as to the command line. What they carry
+# instead is what Hence's server did, step by step, and a step whose answer was lost is the one
+# thing that must never be rounded off: "unknown" may have happened, and is never said as done
+# or as failed.
+STEP_KINDS = ('approve_key', 'approve_fee', 'move_sides', 'set_mode', 'send')
+STEP_STATES = ('done', 'refused', 'unknown')
+# portfolio: a mode Hence does not run these wallets in. It is said as what it is; the app refuses to trade or send from it.
+ACCOUNT_MODES = ('unified', 'standard', 'portfolio')
+HOME_TAG_RE = re.compile(r'^0x[0-9a-f]{4}-[0-9a-f]{4}$')
+_STEP_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
+_SENT_USD_RE = re.compile(r'^[0-9]{1,12}\.[0-9]{2}$')
+UNKNOWN_STEP = ('A step marked "unknown" may or may not have happened: its answer was lost. Never say it was done or that it failed; '
+                'read the wallet (get_own_wallet) before asking for it again.')
+
+
+def _step(s):
+    """One step Hence's server took for the wallet, or None when it cannot be read."""
+    if not isinstance(s, dict) or not (isinstance(s.get('action_id'), str) and _STEP_ID_RE.fullmatch(s['action_id'])) \
+            or s.get('kind') not in STEP_KINDS or s.get('status') not in STEP_STATES:
+        return None
+    what = text(s.get('what'), 400)
+    if not what:
+        return None
+    out = {'action_id': s['action_id'], 'kind': s['kind'], 'what': what, 'status': s['status']}
+    for key in ('problem', 'what_now'):
+        out[key] = _nullable(s, key, _words(400))
+        if out[key] is _BAD:
+            return None
+    return out
+
+
+def _home(value):
+    """The short tags of the person's wallets money can go to, or _BAD. Never a whole address: the agent
+    names one of these, and Hence (and its wallet provider) decides where money may go."""
+    if not isinstance(value, list) or len(value) > 20 or not all(isinstance(t, str) and HOME_TAG_RE.fullmatch(t) for t in value):
+        return _BAD
+    return list(value)
+
+
+def own_wallet(data):
+    """The wallet Hence runs for this agent, as the app answered it, or None when it cannot be read. The
+    caller has already seen `kind: hence`. As for the other kind, a figure that was not read stays null
+    (never a zero), and an answer this server cannot read whole is not passed on in part."""
+    if not isinstance(data, dict) or data.get('kind') != 'hence' or data.get('status') not in ('none', 'creating', 'ready'):
+        return None
+    if data['status'] != 'ready':
+        # No wallet yet, or one Hence is still making: there is no address and nothing is held. What the app
+        # says about adding and sending money is passed on when it says it; nothing is filled in.
+        if data.get('address') is not None:
+            return None
+        out = {'kind': 'hence', 'status': data['status'], 'address': None}
+        if 'home' in data and data['home'] is not None:
+            out['home'] = _home(data['home'])
+            if out['home'] is _BAD:
+                return None
+        for key in ('how_to', 'how_to_fund', 'how_to_send'):
+            if text(data.get(key), 600):
+                out[key] = text(data[key], 600)
+        if data.get('stopped_by_person') is True:
+            out['stopped_by_person'] = True
+        # A wallet Hence made and could not confirm is not "still being made": the app says so in `problem`, every
+        # time the wallet is read, and that sentence is passed on as the app wrote it.
+        problem = text(data.get('problem'), 600) if data['status'] == 'creating' else ''
+        if problem:
+            out['problem'] = problem
+        out['next'] = ('This agent has no wallet Hence runs for it. create_own_wallet makes one: only when the person asked for a '
+                       'separate wallet for you.' if data['status'] == 'none' else
+                       'Hence made this wallet and could not confirm it is safe to use, so it is not used and has no address: say what '
+                       '`problem` says. Never give anyone an address for it. create_own_wallet puts the same wallet to the same check '
+                       'again, never a second one.' if problem else
+                       'Hence is still making the wallet. Read it again in a moment (get_own_wallet); asking create_own_wallet again '
+                       'reaches the same wallet, never a second one.')
+        return out
+    keys = ('address', 'balance_usd', 'can_send_usd', 'positions', 'account_mode', 'trading', 'stopped_by_person', 'limits', 'home',
+            'how_to_fund', 'how_to_send', 'recent')
+    if any(k not in data for k in keys):
+        return None
+    if not (isinstance(data['address'], str) and ADDRESS_RE.fullmatch(data['address'])) or data['trading'] not in WALLET_TRADING \
+            or not isinstance(data['stopped_by_person'], bool) or not isinstance(data['recent'], list) \
+            or data['account_mode'] not in ACCOUNT_MODES + (None,):
+        return None
+    out = {'kind': 'hence', 'status': 'ready', 'address': data['address']}
+    for key in ('balance_usd', 'can_send_usd'):
+        out[key] = _nullable(data, key, _number)
+        if out[key] is _BAD:
+            return None
+    positions, more = data['positions'], 0
+    if positions is not None:
+        if not isinstance(positions, list):
+            return None
+        more = max(0, len(positions) - 50)
+        positions = [_wallet_position(p) for p in positions[:50]]
+        if any(p is None for p in positions):
+            return None                              # one unreadable position: the list is not shown as the whole of what is held
+    limits = data['limits']
+    if limits is not None:
+        limits = _limits(limits)
+        if limits is _BAD:
+            return None
+    elif data['trading'] == 'active':
+        return None                                  # "may trade" is never passed on without how much
+    home = _home(data['home'])
+    how_to_fund, how_to_send = text(data['how_to_fund'], 600), text(data['how_to_send'], 600)
+    recent = [_step(s) for s in data['recent'][:10]]
+    if home is _BAD or not how_to_fund or not how_to_send or any(s is None for s in recent):
+        return None
+    out.update(positions=positions, account_mode=data['account_mode'], trading=data['trading'], stopped_by_person=data['stopped_by_person'],
+               limits=limits, home=home, how_to_fund=how_to_fund, how_to_send=how_to_send, recent=recent)
+    if more:
+        out['more_positions'] = more
+    if data['stopped_by_person']:
+        said = ('The person stopped this agent\'s trading from this wallet in Hence. Only they can allow it again (Settings, Connected '
+                'agents, this agent): tell them so, and do not try to turn it on. Sending money back to them still works.')
+    elif data['trading'] == 'active':
+        said = 'Trading is on for this wallet: place_trade places orders from it within `limits`.'
+    elif data['trading'] == 'elsewhere':
+        said = ('This connection trades the person\'s own account right now, not this wallet. Turning this wallet\'s trading on '
+                '(set_own_wallet_trading) moves it here.')
+    elif out['balance_usd'] == 0:
+        said = ('The wallet holds no money. Only the person can add some: give them `address` exactly as returned, character for '
+                'character, and what how_to_fund says.')
+    else:
+        said = ('Trading is not on for this wallet (%s). set_own_wallet_trading turns it on, within limits the person agreed to.'
+                % data['trading'])
+    out['next'] = said + ' Money leaves this wallet only towards the person\'s own wallets on Hence (`home`). A null figure was not read and is not zero.' \
+        + (' ' + UNKNOWN_STEP if any(s['status'] == 'unknown' for s in recent) else '')
+    return out
+
+
+def own_wallet_steps(data, sending=False):
+    """The app's answer to "turn trading on" or "send money home" for a wallet Hence runs: what its server did,
+    step by step, or why it did nothing. None when it cannot be read. A request to sign has no place in this
+    answer (Hence signs for this wallet itself): one that arrives makes the whole answer unreadable, never
+    something passed on to be signed."""
+    if not isinstance(data, dict) or not isinstance(data.get('ok'), bool) or not isinstance(data.get('problems'), list) \
+            or data.get('requests') != [] or not isinstance(data.get('steps'), list) or len(data['steps']) > 10:
+        return None
+    problems = [{'field': text(p.get('field')) or '', 'problem': text(p.get('problem'), 600)} for p in data['problems']
+                if isinstance(p, dict) and text(p.get('problem'))]
+    steps = [_step(s) for s in data['steps']]
+    if any(s is None for s in steps) or len(problems) != len(data['problems']):
+        return None
+    if data['ok'] and (problems or not steps or any(s['status'] == 'refused' for s in steps)):
+        return None                                  # "ok" beside a problem, a refusal, or nothing done at all
+    if not data['ok'] and not problems and all(s['status'] == 'done' for s in steps):
+        return None                                  # a refusal with no reason
+    out = {'ok': data['ok'], 'problems': problems, 'steps': steps}
+    if not sending:
+        trading = data.get('trading')
+        if trading not in WALLET_TRADING + (None,):
+            return None
+        out['trading'] = trading
+    else:
+        # What the app adds to a send, passed on when it is there and reads as what it should be: the dollars that
+        # left (the sum of the steps marked done) and anything the person should be told about them.
+        if isinstance(data.get('sent_usd'), str) and _SENT_USD_RE.fullmatch(data['sent_usd']):
+            out['sent_usd'] = data['sent_usd']
+        if text(data.get('note'), 400):
+            out['note'] = text(data['note'], 400)
+    states = {s['status'] for s in steps}
+    nothing = 'Nothing was sent.' if sending else 'Nothing was done.'
+    if not steps:
+        said = '%s Fix every problem and ask again.' % nothing
+    elif 'unknown' in states:
+        said = ('Not known whether it was sent: read the wallet (get_own_wallet) before asking again.' if sending and
+                any(s['kind'] == 'send' and s['status'] == 'unknown' for s in steps) else
+                'Not known whether every step happened.') + ' ' + UNKNOWN_STEP
+    elif 'refused' in states:
+        said = 'Hence stopped at a refused step: say why (`problem`). Only the steps marked done happened.'
+    elif not data['ok']:
+        # every step listed was done, and the app still says this is not the whole of what was asked (a send that
+        # came up short): never "done"
+        said = ('Only part of it was sent: `problems` says what was not. The steps listed did happen. Read the wallet (get_own_wallet) '
+                'before asking again.' if sending else
+                'Only part of what was asked happened: `problems` says what did not. The steps listed did happen. Read the wallet '
+                '(get_own_wallet) before asking again.')
+    elif sending:
+        said = 'Done: every step happened. Tell the person what `what` says for the send%s.' % (', and what `note` says' if out.get('note') else '')
+    elif out['trading'] == 'active':
+        said = 'Done: trading is on for this wallet, within the limits given. place_trade places orders from it.'
+    else:
+        said = ('Every step was done, and trading is not on yet (%s): read the wallet (get_own_wallet) in a moment. Do not say it is on.'
+                % (out['trading'] or 'not read'))
+    out['next'] = said
+    return out
+
+
 # ── one market's candles (get_price_history) ───────────────────────────────────────────────────────────────────────
 # The interval and the window come from the app's own fixed table: a market has eight possible answers, each small
 # enough to be one venue read. This copy is what the tool's schema offers; the app refuses anything else itself.

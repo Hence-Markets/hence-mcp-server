@@ -199,6 +199,12 @@ Where the server offers it, the person can give you a wallet of your own instead
 trade their account: a Hyperliquid account only you trade, holding only what was sent to it. It
 exists only through the `hence` command, which makes and keeps the key that owns it.
 
+Some Hence servers run the wallet themselves instead: `hence wallet` then says "Hence runs it".
+That wallet has no key file. Hence signs for it, money leaves it only towards the person's own
+wallets on Hence, and the person can bring it home from Hence at any time: say that, not the
+key-file warning in step 2, and step 6 does not apply. Every step Hence took is printed; one
+marked `unknown` is not known to have happened, never done. Everything else below holds.
+
 1. **Make one only when the person asks for it** ("give the agent its own wallet", "trade from
    a separate account"). `hence wallet create` prints its address. It is the same wallet every
    time you run it.

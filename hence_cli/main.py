@@ -31,6 +31,7 @@
     hence trade close perp:BTC [100]        reduce (or close all of) a position now (agent trading)
     hence wallet                     this agent's own wallet: its address, what it holds, whether it trades
     hence wallet create              make one: a Hyperliquid account only this agent trades, holding only what is sent to it
+                                     (one Hence runs, where this Hence offers them; otherwise one this machine holds the key to)
     hence wallet trade --max-order 50 --daily 200   turn its trading on, within limits you choose (--off turns it off)
     hence wallet send 25             send money from it back to your own Hence wallet (shows the address, then asks)
     hence tools                      everything the server offers right now
@@ -217,7 +218,8 @@ def _parser():
     own = sub.add_parser('wallet', help="this agent's own wallet: a Hyperliquid account it trades instead of yours (needs hence login)",
                          parents=[common])
     wsub = own.add_subparsers(dest='what', metavar='create|trade|send')
-    wsub.add_parser('create', help='make the wallet, and the key on this machine that owns it', parents=[common])
+    wsub.add_parser('create', help='make the wallet: one Hence runs where this Hence offers them, otherwise one owned by a key on this machine',
+                    parents=[common])
     wtrade = wsub.add_parser('trade', help="turn the wallet's trading on within limits you choose, or off", parents=[common])
     wtrade.add_argument('--off', action='store_true', help='turn trading off: Hence destroys the trading key')
     wtrade.add_argument('--max-order', type=float, metavar='USD', help="the largest order, as a position's value in US dollars")
@@ -227,7 +229,7 @@ def _parser():
     wtrade.add_argument('--days', type=int, default=7, help='how many days trading stays on (default 7)')
     wtrade.add_argument('--yes', action='store_true', help='do not ask before turning it on')
     wsend = wsub.add_parser('send', help='send money from the wallet back to your own Hence wallet', parents=[common])
-    wsend.add_argument('amount', help='US dollars, to the cent')
+    wsend.add_argument('amount', help='US dollars, to the cent; for a wallet Hence runs, also "all"')
     wsend.add_argument('--to', help='where it goes: the address of one of your Hence wallets, in full (needed with --yes), or its short '
                                     'tag (0x12ab-cd34) to pick one when you have several')
     wsend.add_argument('--yes', action='store_true', help='do not ask before sending')
@@ -419,6 +421,117 @@ def _place(ns, server, store, sender, out, err, stdin, confirm):
 
 TRADING_ON_CHECKS = 3         # after the approvals are sent: how many times the wallet is read for "trading is on"
 TRADING_ON_EVERY_S = 2
+# The server's sentence when this Hence does not run wallets for agents (gateway/tools.py NOT_RUN_HERE): a fact
+# about this Hence, read as one. Any other failure of the keyless read is a failure, never "not offered".
+NOT_RUN_HERE = 'This Hence does not run wallets for agents yet.'
+OWN_WALLET_SAID = ('Hence runs this wallet: this terminal holds no key for it and signs nothing for it. It holds only what you send to it. '
+                   'Money leaves it only towards your own wallets on Hence, and you can bring it home from Hence at any time.')
+
+
+def _run_by_hence(call):
+    """The wallet Hence runs for this agent, as it stands (it may be "none"), or None when this Hence does not run
+    wallets for agents: the server has no such tool, or the app answered the keyless read without `kind: hence`.
+    A read that failed is raised, never taken for "not offered": that would make a key-file wallet in its place."""
+    try:
+        return call('get_own_wallet', {})
+    except ToolFailed as e:
+        if str(e).startswith('Unknown tool') or str(e).startswith(NOT_RUN_HERE):
+            return None
+        raise
+
+
+def _own_wallet(ns, call, own, out, err, stdin, confirm, sleep):
+    """`hence wallet ...` for a wallet Hence runs for this agent (`own`: the wallet as it stands). There is no key
+    here and nothing to sign: Hence's server takes each step itself, and every step is printed as it answered it.
+    A step whose answer was lost is printed as not known, never as done."""
+    if ns.what == 'create':
+        answer = call('create_own_wallet', {})
+        print(render.show('create_own_wallet', answer, as_json=ns.json), file=out)
+        if answer.get('status') == 'ready':
+            print(OWN_WALLET_SAID, file=err)
+        return 0 if answer.get('status') == 'ready' else 1
+    if ns.what is None:
+        print(render.show('get_own_wallet', own, as_json=ns.json), file=out)
+        return 0
+    if own.get('status') != 'ready':
+        failed = own.get('problem') if isinstance(own.get('problem'), str) and own['problem'] else None
+        raise CliError('This terminal has no agent wallet. `hence wallet create` makes one.' if own.get('status') == 'none' else
+                       '%s Nothing was done.' % failed if failed else
+                       'Hence is still making this agent\'s wallet. Run `hence wallet` again in a moment. Nothing was done.')
+    if ns.what == 'trade':
+        if ns.off:
+            print(render.show('set_own_wallet_trading', call('set_own_wallet_trading', {'on': False}), as_json=ns.json), file=out)
+            return 0
+        if ns.max_order is None or ns.daily is None:
+            raise CliError('Say the limits: `hence wallet trade --max-order <dollars> --daily <dollars>` '
+                           '(and optionally --leverage, --slippage, --days). `--off` turns trading off.')
+        limits = {'max_order_usd': _dollars(ns.max_order, 'The largest order'), 'daily_usd': _dollars(ns.daily, 'The daily total'),
+                  'max_leverage': ns.leverage, 'max_slippage_pct': _dollars(ns.slippage, 'The slippage'), 'days': ns.days}
+        if not ns.yes:
+            print('Turn on trading for this agent\'s own wallet: up to %s an order, %s in 24 hours, %dx leverage, %g%% slippage, for %d day%s.'
+                  % (render._exact(ns.max_order), render._exact(ns.daily), ns.leverage, ns.slippage, ns.days, '' if ns.days == 1 else 's'), file=err)
+            ask = confirm or (lambda: (stdin or sys.stdin).isatty() and input(
+                'Hence will place the orders this agent asks for from that wallet, with real money, within these limits. Turn it on? [y/N] '
+            ).strip().lower() in ('y', 'yes'))
+            if not ask():
+                raise CliError('Not turned on. To turn it on without being asked, add --yes.')
+        answer = call('set_own_wallet_trading', {'limits': limits})
+        steps = [s for s in answer.get('steps') or [] if isinstance(s, dict)]
+        done = answer.get('ok') is True and bool(steps) and all(s.get('status') == 'done' for s in steps)
+        on = done and answer.get('trading') == 'active'
+        if done and not on:
+            # Every step was taken. Hence says trading is on once Hyperliquid LISTS the approvals, which can lag the
+            # answer by a moment: the wallet is read a few times before saying it is not on.
+            for _ in range(TRADING_ON_CHECKS):
+                sleep(TRADING_ON_EVERY_S)
+                try:
+                    on = call('get_own_wallet', {}).get('trading') == 'active'
+                except SignInNeeded:
+                    raise
+                except CliError:
+                    on = False
+                if on:
+                    answer = dict(answer, trading='active', next='Done: trading is on for this wallet, within the limits given.')
+                    break
+        print(render.show('set_own_wallet_trading', answer, as_json=ns.json), file=out)
+        if not on:
+            print('hence: trading is not on for this wallet%s. `hence wallet` shows where it stands.'
+                  % (' yet: Hyperliquid has not listed the approvals' if done else ''), file=err)
+        return 0 if on else 1
+    if ns.what == 'send':
+        everything = ns.amount.strip().lower() == 'all'
+        amount = None if everything else wallet.dollars(ns.amount)
+        home = [t for t in own.get('home') or [] if isinstance(t, str)]
+        to = ns.to.strip().lower() if ns.to else None
+        if to is not None and wallet.is_address(to):
+            to = wallet.tag(to)          # Hence's wallet provider decides where money may go; the tag says which of the person's
+        if to is not None and not wallet.is_tag(to):
+            raise CliError('--to is one of your wallets on Hence: its short tag as `hence wallet` shows it (0x12ab-cd34).')
+        if to is not None and to not in home:
+            raise CliError('Money from this wallet goes only to your wallets on Hence (%s), and %s is not one of them. Nothing was sent.'
+                           % (', '.join(home) or 'none read', to))
+        where = to or (home[0] if len(home) == 1 else None)
+        if not ns.yes:
+            print('Send %s from this agent\'s wallet to %s.\nHence sends money from this wallet only to your own wallets on Hence.' % (
+                ('everything it can send (%s)' % render._exact(own.get('can_send_usd'))) if everything else '$%s' % amount,
+                ('your wallet %s on Hence' % where) if where else 'your wallet on Hence'), file=err)
+            ask = confirm or (lambda: (stdin or sys.stdin).isatty() and input(
+                'A transfer cannot be undone. Send it? [y/N] ').strip().lower() in ('y', 'yes'))
+            if not ask():
+                raise CliError('Not sent. To send without being asked, add --yes.')
+        body = {'all': True} if everything else {'amount_usd': int(amount) if amount == int(amount) else float(amount)}
+        if to:
+            body['to'] = to
+        answer = call('send_from_own_wallet', body)
+        print(render.show('send_from_own_wallet', answer, as_json=ns.json), file=out)
+        steps = [s for s in answer.get('steps') or [] if isinstance(s, dict)]
+        whole = answer.get('ok') is True and bool(steps) and all(s.get('status') == 'done' for s in steps)
+        if not whole and steps and all(s.get('status') == 'done' for s in steps):
+            # every step listed happened, and Hence still says it is not the whole of what was asked
+            print('hence: only part of it was sent. `hence wallet` shows where the wallet stands.', file=err)
+        return 0 if whole else 1
+    raise CliError('Say `hence wallet`, `hence wallet create`, `hence wallet trade --max-order <dollars> --daily <dollars>`, '
+                   '`hence wallet trade --off` or `hence wallet send <dollars>`.')
 
 
 def _wallet(ns, server, store, sender, out, err, stdin, confirm, clock, keys, sleep):
@@ -435,6 +548,13 @@ def _wallet(ns, server, store, sender, out, err, stdin, confirm, clock, keys, sl
         return call('sign_agent_wallet_request', {'public_key': public, 'action_id': request['action_id'],
                                                   'signature': wallet.authorize(key, request['request'])})
 
+    # A key-file wallet, once this terminal holds its key, is used exactly as before and Hence is not asked
+    # about the other kind. Without a key, Hence is asked whether it runs a wallet for this agent: where it
+    # does, that wallet is the one made and used, and no key is made here at all.
+    if keys.get(server) is None:
+        own = _run_by_hence(call)
+        if own is not None:
+            return _own_wallet(ns, call, own, out, err, stdin, confirm, sleep or _time.sleep)
     if ns.what == 'create':
         key, made = keys.make(server)
         if made:
