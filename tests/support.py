@@ -21,7 +21,9 @@ class StubUpstream:
         self.routes = dict(routes or {})
         self.calls = []
 
-    def get_json(self, path, query=None, ttl=0, keep=None, timeout=None):
+    def get_json(self, path, query=None, ttl=0, keep=None, timeout=None, before_read=None):
+        if before_read is not None:
+            before_read()                                      # as Upstream does on a read it does not hold: this stub holds nothing
         self.calls.append((path, dict(query or {})))
         if path not in self.routes:
             raise AssertionError('unexpected upstream read: %s' % path)

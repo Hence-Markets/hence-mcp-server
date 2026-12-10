@@ -32,6 +32,10 @@ opens the returned link in Hence.
 | `get_asset` | Research on one asset: its live price on each venue, 90 days of daily prices, and for a listed company its profile, analyst ratings and targets, insider trades, earnings, headlines, fundamentals and Hence's own daily analysis. Also answers for a US-listed company Hence does not trade |
 | `get_price_history` | One perpetual's own candles (open, high, low, close, volume) at 1h, 4h or 1d, over a window from a fixed table |
 | `get_market_movers` | Hence's perpetuals ranked one way: largest 24h rises or falls, most volume or open interest, dearest funding for longs or for shorts |
+| `get_memecoins` | The memecoins Hence lists, ranked one way: Hyperliquid's memecoin perpetuals and the memecoins on Robinhood Chain, by rise or fall, volume, net buying or selling, holders gained, or growth in open interest |
+| `get_polymarket_odds` | A search of Polymarket's events and what their open markets price: each outcome's price, best bid and ask, volume and liquidity |
+| `get_podcast_calls` | Trade calls from the podcasts and newsletters Hence follows: who said to buy or sell what, where and when, and how the asset has moved since. With a ticker, the calls on that asset and how they split |
+| `get_market_news` | The latest headlines: crypto market-wide, or eight large US technology companies. Title, publisher, time and link |
 | `get_thesis_guide` | How to write a Hence thesis yourself: the method and the `hence-thesis/1` format |
 
 With sign-in switched on there are up to thirteen more, each touching only the connected person's own account.
@@ -174,8 +178,95 @@ builder venues (stocks, indices, commodities, currencies, pre-IPO valuations).
   market with a price, is an error.
 - When a venue did not answer, the app serves the rest of its list and says so. The ranking
   and `search_markets` both pass that on as `incomplete`.
-- Spot tokens and outcome markets are not ranked: their figures come from a snapshot that can
-  be hours old and would not compare with a live perp's.
+- Spot tokens and outcome markets are not ranked here: their figures come from a snapshot
+  that can be hours old and would not compare with a live perp's. `get_memecoins` does rank
+  Robinhood Chain memecoins beside the memecoin perpetuals, marks each row with its kind and
+  says how old the snapshot is.
+- With nothing to rank, the note is a sentence about the markets that were compared, and it
+  counts the ones whose figure was not read.
+
+## Memecoins, Polymarket odds, calls and news
+
+Four reads of routes the Hence app already serves to its own pages. Each is made in one fixed
+form, each keeps only an allowlist of the answer (the rest is never held), and each tells a
+read that failed from an empty answer. A caller chooses a rank, a few words, a ticker or a
+feed, and nothing else of the request.
+
+`get_memecoins` ranks the app's memecoin list (`GET /api/trenches`): `gainers`, `losers` and
+`volume` across both venues, `net_buying`, `net_selling` and `holder_growth` for Robinhood
+Chain, `open_interest_growth` for the perpetuals.
+
+- A rank only one venue has a figure for ranks that venue. Asked for the other, it is refused
+  before anything is read.
+- A venue the app could not read is named in `incomplete` and left out of the ranking; when it
+  is the only venue asked for, the answer is an error. An empty list for a venue is treated
+  the same way: it is "could not see it", never "nothing there".
+- A figure that was not read is counted under `left_out.no_figure` and never ranked as zero.
+  Markets under `min_volume_usd` (25,000 dollars unless told otherwise) are counted too. A
+  market that simply did not rise (or fall, or gain) is in neither count.
+- "No memecoin rose" is said only of markets that were compared. When not one had the figure
+  and met the floor, and some had no figure, the answer is an error: nothing is known of them.
+- Perpetuals carry the venue's current figures. Robinhood Chain rows come from the app's
+  snapshot of the chain, which can be hours old. `spot_figures_as_of_unix` is that snapshot's
+  time when the app passes it on, and null when it does not.
+- The list's social figures (mentions, narratives) are not passed on.
+- Robinhood Chain figures are a data vendor's. `HENCE_MCP_SPOT_FIGURES=0` withdraws them from
+  this tool as it does from `search_markets`: the tool then ranks the perpetuals alone, says
+  so, and refuses the ranks only Robinhood Chain has.
+- A token's name and symbol are passed on as one line each, whatever their creator wrote.
+
+`get_polymarket_odds` searches Polymarket through the app's proxy
+(`GET /api/poly/gamma/public-search`) for 3 to 80 characters of words, lower-cased and
+single-spaced so one search has one spelling.
+
+- Only open markets of open events. An event lists its ten busiest markets and counts the
+  rest (`markets_not_shown`).
+- A price is from 0 to 1, or null when it did not read as one. `thin` marks a market with no
+  two-sided quote or with bid and ask more than 10 points apart: its price is not the odds.
+- "No open market matches" is said only when Polymarket's own count says nothing matched, and
+  "every match is closed" only when every event it returned was closed. Any other answer
+  without events is an error: one event that could not be read may have been an open one.
+- An event that could not be read is left out and counted in `incomplete`; an open market of
+  an event that could not be read is counted in that event's `markets_not_read`.
+- The server allows itself thirty different searches a minute for all callers together, and a
+  search it still holds costs nothing. Past that the answer is "busy, retry", never an empty
+  list.
+- These are Polymarket's markets, not Hence's own outcome markets, which `search_markets`
+  lists.
+
+`get_podcast_calls` reads the app's record of trade calls (`GET /api/signals/recent`, or
+`GET /api/signals/asset/<ticker>`): what a named person said to buy or sell on a podcast or in
+a newsletter, as a model read it.
+
+- A call is passed on with who said it, where and when, the asset, the direction, a
+  paraphrase and a short quote, each as one line. No outside links, handles or internal ids.
+- `market_id` is the Hyperliquid market Hence prices the call by, and only when the app names
+  it. It is never worked out from the asset's ticker: a call on PEPE is priced by `kPEPE`, a
+  contract of 1,000 tokens, and `perp:PEPE` is no market.
+- `since_call` is the move in the call's direction since it was made (a call to exit counts
+  as a short), worked out by Hence's pricing job and not live, with the same figure against
+  Bitcoin. `priced_on` is the day its latest price is from, when the app passes that on: only
+  the newest calls are repriced, so an older call's figure can be weeks old. `since_call` is
+  null for a call Hence has no market mapped to, a neutral one, or one not priced yet.
+- With a ticker the answer adds `tally`: how the calls on that asset split. It is over the
+  last 30 days (calls to buy, sell or exit) or, when the asset has none of those that recent,
+  over its most recent calls on record. It says which.
+- The newest calls are one read shared by everyone. The calls on one asset are a read per
+  ticker, and the server allows itself sixty different tickers a minute for all callers
+  together; past that the answer is "busy, retry".
+- The app answers `available: false` with an empty list when its calls database is not there.
+  That is an error here, never "nobody made a call".
+
+`get_market_news` reads the two news requests the app's own terminal makes
+(`GET /api/fmp/news/crypto` and `GET /api/fmp/news/stock` for eight fixed tickers), so both
+share one read of the news vendor.
+
+- `crypto` is market-wide. `stocks` is eight large US technology companies and says so: it is
+  not the whole market.
+- A headline is its title, publisher, the vendor's own timestamp (which states no time zone)
+  and an `https` link. The article text is never passed on. The same story filed under two
+  companies is one headline, with both in `about`.
+- An empty feed is an error: it is a read that failed, not a day without news.
 
 ## Preparing a trade
 
@@ -442,6 +533,10 @@ hence markets nvda                  # what can be traded on Hence, and where
 hence asset perp:xyz:NVDA --all     # research on one asset: price, history, analysts, insiders, earnings, news
 hence history NVDA --interval 4h --days 30   # one market's candles: open, high, low, close, volume
 hence movers losers --venue hyperliquid      # perps ranked: gainers, losers, volume, open_interest, funding_high, funding_low
+hence memecoins net_buying          # memecoins ranked: gainers, losers, volume, net_buying, net_selling, holder_growth, open_interest_growth
+hence odds fed decision             # what Polymarket prices an event at
+hence calls BTC                     # trade calls from podcasts and newsletters, for one ticker or (left out) the newest on anything
+hence news stocks                   # the latest headlines: crypto (left out) or eight large US tech companies
 hence login                         # connect this terminal to your Hence account
 hence login --link                  # the same with no browser here: a link and a short code to open on any device
 hence whoami

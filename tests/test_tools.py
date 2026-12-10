@@ -24,7 +24,7 @@ class ReadOnlyByConstruction(unittest.TestCase):
     def test_every_tool_declares_itself_a_read(self):
         self.assertEqual([t['name'] for t in tools.TOOLS],
                          ['search_theses', 'get_thesis', 'get_featured_theses', 'search_markets', 'get_asset', 'get_price_history', 'get_market_movers',
-                          'get_thesis_guide'])
+                          'get_memecoins', 'get_polymarket_odds', 'get_podcast_calls', 'get_market_news', 'get_thesis_guide'])
         for t in tools.TOOLS:
             a = t['annotations']
             self.assertIs(a['readOnlyHint'], True, t['name'])
