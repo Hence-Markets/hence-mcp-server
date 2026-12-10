@@ -58,7 +58,7 @@ def call(method, params, name=None):
     return json.loads(urllib.request.urlopen(req, timeout=30).read())['result']
 tools = call('tools/list', {})['tools']
 names = [t['name'] for t in tools]
-assert names == ['search_theses', 'get_thesis', 'get_featured_theses', 'search_markets', 'get_asset', 'get_price_history', 'get_market_movers', 'get_thesis_guide'], names
+assert names == ['search_theses', 'get_thesis', 'get_featured_theses', 'search_markets', 'get_asset', 'get_price_history', 'get_market_movers', 'get_memecoins', 'get_polymarket_odds', 'get_podcast_calls', 'get_market_news', 'get_thesis_guide'], names
 assert all(t['annotations']['readOnlyHint'] is True for t in tools)
 # get_asset is here because a research answer is made of sections: one that could not be read
 # must fail the call, never come back as an asset with nothing known about it

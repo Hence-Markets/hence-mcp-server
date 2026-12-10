@@ -71,7 +71,7 @@ class Upstream:
     def base(self):
         return (self._base or config.app_base()).rstrip('/')
 
-    def get_json(self, path, query=None, ttl=0, keep=None, timeout=None):
+    def get_json(self, path, query=None, ttl=0, keep=None, timeout=None, before_read=None):
         """GET base+path?query as JSON. `path` is built by the caller from validated parts only.
         `timeout` (seconds) is for the one read that is known to be slow when the app has not
         worked it out yet; everything else waits config.UPSTREAM_TIMEOUT_S.
@@ -79,7 +79,11 @@ class Upstream:
         `keep`, when given, is applied to the answer, and ITS result is what is returned and
         remembered for `ttl`: a caller that needs one figure out of a large answer (a list row's
         price history is a number; the app's answer carries a year of daily points) does not hold
-        the whole answer in memory. What `keep` raises is the caller's, and nothing is remembered."""
+        the whole answer in memory. What `keep` raises is the caller's, and nothing is remembered.
+
+        `before_read`, when given, is called just before the app is asked, and only then: an answer
+        still held is served without it. It is where a caller counts the reads it allows itself; what
+        it raises is the caller's, and the app is not asked."""
         qs = urllib.parse.urlencode([(k, v) for k, v in (query or {}).items() if v not in (None, '')])
         url = self.base() + path + ('?' + qs if qs else '')
         held = url if keep is None else url + ' kept'       # a space is in no URL: the two can never be mistaken
@@ -89,6 +93,8 @@ class Upstream:
                 hit = self._cache.get(held)
                 if hit and hit[0] > now:
                     return hit[1]
+        if before_read is not None:
+            before_read()
         try:
             status, raw = self._fetch(url, timeout or config.UPSTREAM_TIMEOUT_S)
         except Exception as e:  # transport: DNS, refused, timeout, TLS

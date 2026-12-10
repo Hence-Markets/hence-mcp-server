@@ -221,7 +221,9 @@ class Movers(unittest.TestCase):
         rows['hyna:DOGE'] = {'px': 1.0, 'chg': -90.0, 'fundingApr': 900.0, 'oi': 9e9, 'vol': 9e9}   # a venue Hence does not trade on
         out = movers(rows=rows, rank='losers', min_volume_usd=0)
         self.assertEqual((ids(out), out['ranked'], out['left_out']), ([], 0, {'below_min_volume': 0, 'no_figure': 2}))
-        self.assertEqual(out['note'], 'No market that met the volume floor fell over the last 24 hours.')
+        # true of the markets that were compared, and it says which were not: BTC's volume and ETH's change were not read
+        self.assertEqual(out['note'], 'No market that met the volume floor fell over the last 24 hours. '
+                                      '2 more had no figure to rank by and are not covered by that.')
         self.assertNotIn('must not leave', json.dumps(movers(rows=rows, rank='funding_high')))
         self.assertNotIn('hyna', json.dumps(movers(rows=rows, rank='funding_high')))
         rows['ETH']['oi'] = 0

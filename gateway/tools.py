@@ -14,6 +14,8 @@ import concurrent.futures
 import json
 import os
 import re
+import threading
+import time
 
 from . import config, shape
 from . import appauth
@@ -659,14 +661,260 @@ def get_market_movers(args, up):
         'disclaimer': 'Nothing here is investment advice.',
     }
     if not markets:
-        out['note'] = {'gainers': 'No market that met the volume floor rose over the last 24 hours.',
-                       'losers': 'No market that met the volume floor fell over the last 24 hours.',
-                       'funding_high': 'No market that met the volume floor has longs paying funding right now.',
-                       'funding_low': 'No market that met the volume floor has shorts paying funding right now.'}.get(
-                           rank, 'No market met the volume floor.')
+        said = {'gainers': 'No market that met the volume floor rose over the last 24 hours.',
+                'losers': 'No market that met the volume floor fell over the last 24 hours.',
+                'funding_high': 'No market that met the volume floor has longs paying funding right now.',
+                'funding_low': 'No market that met the volume floor has shorts paying funding right now.'}.get(
+                    rank, 'No market met the volume floor.')
+        out['note'] = said + (' %d more had no figure to rank by and are not covered by that.' % left_out['no_figure'] if left_out['no_figure'] else '')
     if data.get('incomplete') is True:
         out['incomplete'] = _PERPS_SHORT + ' The ranking is of the venues that answered.'
     return out
+
+
+def _kept(shaped):
+    """For Upstream's `keep`: a shaped answer, or the read counted as failed. What it raises is not remembered, so an
+    answer that could not be read is asked for again next time instead of being served for the length of its hold."""
+    if shaped is None:
+        raise Unavailable('Hence gave an answer that could not be read')
+    return shaped
+
+
+def _not_read(e):
+    return str(e) if isinstance(e, Unavailable) else 'not available'
+
+
+def _none_ranked(said, compared, left_out, things):
+    """The note for a ranking with nothing in it, or the error when not even that can be said. `said` is a sentence
+    about the markets that were compared ("none of them rose"). With none compared and some whose figure was not
+    read, nothing is known about them, so the sentence would be a guess: that is an error. With some compared and
+    some not read, the sentence is true of the ones compared, and the note says which those were."""
+    unread = left_out['no_figure']
+    if not compared and unread:
+        under = left_out['below_min_volume']
+        raise ToolError('Hence has no figure to rank by for %d of the %s it read%s. Nothing was ranked; try again shortly.'
+                        % (unread, things, ', and the other %d are under the volume floor' % under if under else ''))
+    return said + (' %d more had no figure to rank by and are not covered by that.' % unread if unread else '')
+
+
+GET_MEMECOINS = {
+    'type': 'object',
+    'additionalProperties': False,
+    'properties': {
+        'rank': {'type': 'string', 'enum': list(shape.MEME_RANKS), 'default': 'gainers',
+                 'description': 'What to rank by. gainers, losers and volume cover both venues. net_buying, net_selling and holder_growth are '
+                                'Robinhood Chain figures; open_interest_growth is a perpetuals figure.'},
+        'venue': {'type': 'string', 'enum': list(shape.MEME_VENUES), 'default': 'all',
+                  'description': '"perps" are Hyperliquid\'s memecoin perpetuals. "spot" are memecoins on Robinhood Chain.'},
+        'min_volume_usd': {'type': 'integer', 'minimum': 0, 'maximum': 1000000000, 'default': 25000,
+                           'description': 'Leave out markets with less 24h volume than this, so a token nobody trades does not lead the list.'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 25, 'default': 10},
+    },
+}
+
+
+def get_memecoins(args, up):
+    _unknown_keys(args, GET_MEMECOINS)
+    rank = _choice(args, 'rank', tuple(shape.MEME_RANKS), 'gainers')
+    venue = _choice(args, 'venue', shape.MEME_VENUES, 'all')
+    floor = _integer(args, 'min_volume_usd', 0, 1000000000, 25000)
+    limit = _integer(args, 'limit', 1, 25, 10)
+    only = shape.MEME_RANKS[rank][3]
+    if only and venue not in ('all', only):
+        raise ToolError('`%s` is a figure only %s have. Ask for it with venue "%s", or leave venue out.' % (rank, shape.MEME_VENUE_NAMES[only], only))
+    venue = only or venue
+    # Robinhood Chain figures are the data vendor's, and one switch withdraws them from every tool (config.spot_figures).
+    # A memecoin with no figures cannot be ranked, so with the switch off this tool is the perpetuals alone, and says so.
+    withheld = not config.spot_figures()
+    if withheld:
+        if venue == 'spot':
+            raise ToolError('This Hence does not pass on Robinhood Chain figures%s. Hyperliquid\'s memecoin perpetuals are ranked with venue "perps".'
+                            % (', and `%s` is one of them' % rank if only else ''))
+        venue = 'perps'
+    names, base = _display_names(), config.public_base()
+    try:
+        universe = up.get_json('/api/trenches', ttl=60, keep=lambda d: _kept(shape.meme_universe(d, names, base)))
+    except (Unavailable, NotFound, Expired) as e:
+        raise ToolError('Hence\'s memecoin list could not be read (%s). Nothing was ranked; try again shortly.' % _not_read(e))
+    asked = ('perps', 'spot') if venue == 'all' else (venue,)
+    missing = [v for v in asked if v in universe['not_read']]
+    if len(missing) == len(asked):
+        # the venue asked for is the one that was not read: nothing is known about it, so nothing is ranked
+        raise ToolError('Hence could not read %s just now. Nothing was ranked; try again shortly.' % shape.MEME_VENUE_NAMES[missing[0]])
+    markets, ranked, left_out, compared = shape.memecoins(universe, rank, venue, floor, limit)
+    out = {
+        'rank': rank, 'ranked_by': shape.MEME_RANKS[rank][4], 'venue': venue, 'min_volume_usd': floor,
+        'markets': markets, 'ranked': ranked, 'left_out': left_out,
+        'read': {v: len(universe[v]) for v in asked if v not in missing},
+        'read_at_unix': universe['as_of'],
+    }
+    if 'spot' in asked and 'spot' not in missing:
+        out['spot_figures_as_of_unix'] = universe['spot_as_of']
+    out.update(coverage=('Memecoins only: the ones Hyperliquid lists as perpetuals. This Hence does not pass on Robinhood Chain figures, so '
+                         'the memecoins there are not in this answer. For every other market use get_market_movers.' if withheld else
+                         'Memecoins only: the ones Hyperliquid lists as perpetuals and the ones Hence lists on Robinhood Chain. Solana tokens '
+                         'are not in this list. For every other market use get_market_movers.'),
+               how_to_read=shape.MEME_HOW_TO_READ, disclaimer='Nothing here is investment advice.')
+    if not markets:
+        said = {'gainers': 'No memecoin that met the volume floor rose over the last 24 hours.',
+                'losers': 'No memecoin that met the volume floor fell over the last 24 hours.',
+                'net_buying': 'No memecoin that met the volume floor was bought more than it was sold over the last 24 hours.',
+                'net_selling': 'No memecoin that met the volume floor was sold more than it was bought over the last 24 hours.',
+                'holder_growth': 'No memecoin that met the volume floor has a recorded gain in holders over the last day.',
+                'open_interest_growth': 'No memecoin perpetual that met the volume floor has a recorded rise in open interest over the last day.',
+                }.get(rank, 'No memecoin met the volume floor.')
+        out['note'] = _none_ranked(said, compared, left_out, 'memecoins')
+    if missing:
+        out['incomplete'] = ('Hence could not read %s just now, so they are missing from this answer. The ranking is of %s only.'
+                             % (shape.MEME_VENUE_NAMES[missing[0]], shape.MEME_VENUE_NAMES[[v for v in asked if v not in missing][0]]))
+    return out
+
+
+class _PerMinute:
+    """At most `limit` reads of the app a minute, for every caller of this server together. Spent only when the app is
+    really asked (Upstream's `before_read`), so an answer still held costs nothing."""
+
+    def __init__(self, limit, clock=time.monotonic):
+        self._limit, self._clock, self._spent, self._lock = limit, clock, [], threading.Lock()
+
+    def spend(self):
+        now = self._clock()
+        with self._lock:
+            self._spent = [t for t in self._spent if now - t < 60]
+            if len(self._spent) >= self._limit:
+                raise Unavailable('Hence is making as many of these reads as it allows itself; retry in a minute')
+            self._spent.append(now)
+
+
+# A search is a few words the caller chose, so nothing else bounds how many different ones are made, and each is a
+# read of Polymarket through the app. Thirty a minute is far more than people ask. Past it the answer is "busy,
+# retry", which is true, and never an empty list.
+_POLY_SEARCHES = _PerMinute(30)
+# The calls on one asset are a read of the app per ticker, and the callers of this server share what the app allows
+# for these reads. Sixty different tickers a minute leaves room for the newest-calls read, and one caller cannot
+# spend it for everyone.
+_CALL_ASSET_READS = _PerMinute(60)
+
+
+GET_POLYMARKET_ODDS = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['query'],
+    'properties': {
+        'query': {'type': 'string', 'minLength': 3, 'maxLength': 80,
+                  'description': 'Words from the event, e.g. "fed decision", "bitcoin 150k", "world cup winner".'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': shape.POLY_EVENTS, 'default': 5,
+                  'description': 'How many events to return.'},
+    },
+}
+
+
+def get_polymarket_odds(args, up):
+    _unknown_keys(args, GET_POLYMARKET_ODDS)
+    # one spelling of a search, so one read of it: lower case, single spaces, nothing unprintable
+    query = ' '.join(''.join(ch if ch.isprintable() else ' ' for ch in _string(args, 'query', 80)).lower().split())
+    if len(query) < 3:
+        raise ToolError('`query` needs at least 3 characters: words from the event, e.g. "fed decision".')
+    limit = _integer(args, 'limit', 1, shape.POLY_EVENTS, 5)
+    base = config.public_base()
+    try:
+        found = up.get_json('/api/poly/gamma/public-search', {'q': query, 'limit_per_type': shape.POLY_EVENTS, 'events_status': 'active'},
+                            ttl=60, keep=lambda d: _kept(shape.polymarket_search(d, base)), before_read=_POLY_SEARCHES.spend)
+    except (Unavailable, NotFound, Expired) as e:
+        raise ToolError('Polymarket could not be searched through Hence just now (%s). Nothing was read; try again shortly.' % _not_read(e))
+    events = found['events'][:limit]
+    out = {
+        'query': query, 'events': events, 'shown': len(events),
+        'matched_total': found['matched_total'],
+        'source': 'Polymarket, read through Hence. These are not Hence\'s own outcome markets: search_markets with kind "outcome" lists those.',
+        'how_to_read': shape.POLY_HOW_TO_READ,
+        'disclaimer': 'Nothing here is investment advice.',
+    }
+    if not events:
+        # shape.polymarket_search keeps an answer with no event only in these two cases: every match Polymarket returned
+        # is closed, or its own count says nothing matched
+        out['note'] = ('Polymarket has markets that match, and every one of them is closed.' if found['closed']
+                       else 'Polymarket has no open market that matches these words. Try fewer or different words.')
+    if found['not_read']:
+        out['incomplete'] = ('%d of the events Polymarket returned could not be read and %s missing from this answer.'
+                             % (found['not_read'], 'is' if found['not_read'] == 1 else 'are'))
+    return out
+
+
+GET_PODCAST_CALLS = {
+    'type': 'object',
+    'additionalProperties': False,
+    'properties': {
+        'symbol': {'type': 'string', 'maxLength': 12,
+                   'description': 'A ticker, e.g. "BTC" or "NVDA", for the calls on that asset and how they split. Leave out for the newest calls on anything.'},
+        'tracked_only': {'type': 'boolean', 'default': False,
+                         'description': 'Only calls Hence has priced since they were made (the ones with `since_call`).'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 25, 'default': 10},
+    },
+}
+
+
+def get_podcast_calls(args, up):
+    _unknown_keys(args, GET_PODCAST_CALLS)
+    symbol = _string(args, 'symbol', 12).upper()
+    if symbol and not shape.RESEARCH_TICKER_RE.fullmatch(symbol):
+        raise ToolError('`symbol` is a ticker, e.g. "BTC" or "NVDA".')
+    tracked = _boolean(args, 'tracked_only', False)
+    limit = _integer(args, 'limit', 1, 25, 10)
+    base = config.public_base()
+    try:
+        if symbol:
+            # `window` is the app's own default, written out so this read is held as a caller-chosen one (see Upstream)
+            found = up.get_json('/api/signals/asset/' + symbol, {'window': 30}, ttl=300, keep=lambda d: _kept(shape.trade_calls_asset(d, base)),
+                                before_read=_CALL_ASSET_READS.spend)
+        else:
+            found = up.get_json('/api/signals/recent', {'limit': 100}, ttl=300, keep=lambda d: _kept(shape.trade_calls(d, base)))
+    except (Unavailable, NotFound, Expired) as e:
+        raise ToolError('Hence\'s record of trade calls could not be read (%s). Nothing was read; try again shortly.' % _not_read(e))
+    every = found['calls']
+    kept = [c for c in every if c['since_call'] is not None] if tracked else every
+    calls = kept[:limit]
+    out = {'calls': calls, 'shown': len(calls), 'on_record_here': len(kept)}
+    if symbol:
+        out = dict({'symbol': symbol, 'tally': found['tally']}, **out)
+    out.update(coverage='Calls Hence has extracted from the podcasts and newsletters it follows: a handful of shows, not the whole market. '
+                        + ('For one asset this read holds its 20 newest calls.' if symbol else 'This read holds the 100 newest calls across all assets.'),
+               how_to_read=shape.CALLS_HOW_TO_READ, disclaimer='Nothing here is investment advice.')
+    if not calls:
+        out['note'] = (('Hence has no priced call on record for %s.' if tracked else 'Hence has no call on record for %s.') % symbol if symbol
+                       else 'None of the newest calls has been priced yet.' if tracked else 'Hence has no call on record.')
+    return out
+
+
+GET_MARKET_NEWS = {
+    'type': 'object',
+    'additionalProperties': False,
+    'properties': {
+        'market': {'type': 'string', 'enum': list(shape.NEWS_FEEDS), 'default': 'crypto',
+                   'description': '"crypto": the latest crypto headlines, market-wide. "stocks": the latest about eight large US technology '
+                                  'companies, not the whole stock market.'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 40, 'default': 15},
+    },
+}
+
+
+def get_market_news(args, up):
+    _unknown_keys(args, GET_MARKET_NEWS)
+    market = _choice(args, 'market', tuple(shape.NEWS_FEEDS), 'crypto')
+    limit = _integer(args, 'limit', 1, 40, 15)
+    path, query, covers = shape.NEWS_FEEDS[market]
+    tickers = shape.NEWS_STOCKS if market == 'stocks' else ()
+    try:
+        # the same request the app's own terminal makes, so the two share one read of the news vendor
+        found = up.get_json(path, query, ttl=300, keep=lambda d: _kept(shape.headlines(d, tickers)))
+    except (Unavailable, NotFound, Expired) as e:
+        raise ToolError('Hence could not read the news just now (%s). Nothing was read; try again shortly.' % _not_read(e))
+    return {
+        'market': market, 'covers': covers,
+        'headlines': found[:limit], 'shown': min(limit, len(found)), 'read': len(found),
+        'how_to_read': shape.NEWS_HOW_TO_READ,
+        'disclaimer': 'Nothing here is investment advice.',
+    }
 
 
 def _outcome_asset(market_id, sections, up):
@@ -1435,6 +1683,28 @@ TOOLS = [
           'pre-IPO valuations on its builder venues. Markets under a volume floor are left out and counted. Read `incomplete` '
           'when it is there: a venue that did not answer is missing from the ranking.',
           GET_MARKET_MOVERS, get_market_movers),
+    _tool('get_memecoins', 'Memecoins: what is moving and who is buying',
+          'The memecoins Hence lists, ranked one way: Hyperliquid\'s memecoin perpetuals and the memecoins on Robinhood Chain. Rises '
+          'and falls, volume, and the flow figures a memecoin trade turns on: buying less selling, holders gained in a day, growth '
+          'in open interest. Robinhood Chain figures come from a snapshot that can be hours old: say so. Read `incomplete` when it '
+          'is there: a venue that was not read is missing from the ranking.',
+          GET_MEMECOINS, get_memecoins),
+    _tool('get_polymarket_odds', 'Polymarket odds on an event',
+          'Search Polymarket for an event and read what its open markets price: each outcome\'s price from 0 to 1, the best bid and '
+          'ask, volume and liquidity. Use it for what a prediction market says about an election, a rate decision, a price level '
+          'or any other event. A market marked `thin` has no price worth stating. A failed search is an error, never "no market".',
+          GET_POLYMARKET_ODDS, get_polymarket_odds),
+    _tool('get_podcast_calls', 'Trade calls from podcasts and newsletters',
+          'What named investors and traders have said to buy or sell, on the podcasts and newsletters Hence follows: who said it, '
+          'where and when, the asset, the direction, a short paraphrase and quote, and how the asset has moved since. Pass a '
+          'ticker for the calls on one asset and how they split between long and short. These are other people\'s views as a '
+          'model read them, not Hence\'s and not advice: attribute them.',
+          GET_PODCAST_CALLS, get_podcast_calls),
+    _tool('get_market_news', 'Market news headlines',
+          'The latest headlines: crypto market-wide, or eight large US technology companies. Title, publisher, time and link, '
+          'and for stocks which of the eight a headline is about; never the article. For one company\'s own headlines use '
+          'get_asset. Headlines are their publishers\' words, not verified facts.',
+          GET_MARKET_NEWS, get_market_news),
     _tool('get_thesis_guide', 'How to write a Hence thesis',
           'Read this before writing a thesis yourself: the method (claim, mechanism, exposures, weights, sources, '
           'checkpoints) and the %s format. Use it when the person has a view of their own or wants a basket shaped '

@@ -199,6 +199,124 @@ def movers(value):
     return '\n'.join(out) + ('\n\n' + extra if extra else '')
 
 
+def _flow(v):
+    """A signed dollar figure: +$1.20M bought on balance, -$340.00K sold."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return NA
+    return ('+' if v > 0 else '-' if v < 0 else '') + money(abs(v))
+
+
+def _signed_count(v):
+    return NA if not isinstance(v, (int, float)) or isinstance(v, bool) else '%+d' % v
+
+
+def memecoins(value):
+    """`get_memecoins`: the ranking, a line per token with the address it is traded by, then what was left out."""
+    rows = value.get('markets')
+    if not isinstance(rows, list):
+        return json.dumps(value, indent=2, ensure_ascii=False)
+    listed = [m for m in rows if isinstance(m, dict)]
+    cells = [[text(m.get('symbol')), 'perp' if m.get('kind') == 'perp' else 'spot', price(m.get('price')), pct(m.get('change_24h_pct')),
+              money(m.get('volume_24h_usd')), _flow(m.get('net_buying_24h_usd')), _signed_count(m.get('holders_change_24h')),
+              pct(m.get('open_interest_change_24h_pct'), signed=True) if m.get('kind') == 'perp' else NA, text(m.get('market_id'))] for m in listed]
+    out = ['Ranked by %s' % text(value.get('ranked_by'))]
+    if isinstance(value.get('incomplete'), str):
+        out.append('INCOMPLETE: ' + value['incomplete'])
+    out.append('')
+    out.append(table(cells, ['symbol', 'kind', 'price', '24h', 'volume 24h', 'net buying', 'holders 24h', 'open interest 24h', 'market id']) or text(value.get('note')))
+    left = value.get('left_out') if isinstance(value.get('left_out'), dict) else {}
+    out.append('')
+    out.append('%s memecoins ranked; left out: %s under %s of 24h volume, %s with no figure to rank by'
+               % (count(value.get('ranked')), count(left.get('below_min_volume')), money(value.get('min_volume_usd')), count(left.get('no_figure'))))
+    extra = footer(value, {'markets', 'ranked_by', 'incomplete', 'left_out', 'ranked', 'min_volume_usd', 'rank', 'how_to_read', 'read'} | ({'note'} if not cells else set()))
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
+def _odds(v):
+    """A Polymarket price, 0 to 1, as a percentage to one place: its prices run to a tenth of a cent."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+        return NA
+    return '%.1f%%' % (v * 100)
+
+
+def odds(value):
+    """`get_polymarket_odds`: each event, then its open markets with every outcome's price."""
+    events = value.get('events')
+    if not isinstance(events, list):
+        return json.dumps(value, indent=2, ensure_ascii=False)
+    out = ['INCOMPLETE: ' + value['incomplete'], ''] if isinstance(value.get('incomplete'), str) else []
+    shown = 0
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        shown += 1
+        out.append('%s   (ends %s, 24h volume %s, %s open markets)' % (text(e.get('title')), text(e.get('ends')), money(e.get('volume_24h_usd')), count(e.get('markets_open'))))
+        cells = []
+        for m in e.get('markets') if isinstance(e.get('markets'), list) else []:
+            if not isinstance(m, dict):
+                continue
+            sides = m.get('outcomes') if isinstance(m.get('outcomes'), list) else []
+            prices = ' / '.join('%s %s' % (text(o.get('name')), _odds(o.get('price'))) for o in sides if isinstance(o, dict))
+            cells.append([text(m.get('label') or m.get('question'))[:70], prices, _odds(m.get('best_bid')), _odds(m.get('best_ask')),
+                          money(m.get('volume_24h_usd')), 'THIN' if m.get('thin') is True else ''])
+        out.append(table(cells, ['market', 'price of each outcome', 'bid', 'ask', 'volume 24h', '']))
+        if e.get('markets_not_shown'):
+            out.append('and %s more open markets' % count(e.get('markets_not_shown')))
+        if e.get('markets_not_read'):
+            out.append('%s of its markets could not be read and are not shown' % count(e.get('markets_not_read')))
+        out.append('')
+    if not shown:
+        out += [text(value.get('note')), '']
+    extra = footer(value, {'events', 'how_to_read', 'incomplete'} | ({'note'} if not shown else set()))
+    return '\n'.join(out).rstrip() + ('\n\n' + extra if extra else '')
+
+
+def calls(value):
+    """`get_podcast_calls`: how the calls on the asset split, when one was asked for, then each call in two lines."""
+    rows = value.get('calls')
+    if not isinstance(rows, list):
+        return json.dumps(value, indent=2, ensure_ascii=False)
+    out = []
+    tally = value.get('tally')
+    if isinstance(tally, dict):
+        out.append('%s over %s: %s calls, %s long and %s short, %s named speakers (%s)'
+                   % (text(value.get('symbol')), text(tally.get('over')), count(tally.get('calls')), count(tally.get('longs')), count(tally.get('shorts')),
+                      count(tally.get('named_speakers')), text(tally.get('reading'))))
+        out.append('')
+    for c in rows:
+        if not isinstance(c, dict):
+            continue
+        since = c.get('since_call') if isinstance(c.get('since_call'), dict) else None
+        moved = 'not tracked'
+        if since:
+            against, priced = since.get('vs_btc_pct'), since.get('priced_on')
+            moved = ('%s since' % pct(since.get('return_pct')) + (' (%s against Bitcoin)' % pct(against) if isinstance(against, (int, float)) else '')
+                     + (', priced %s' % priced if isinstance(priced, str) and priced else ''))
+        strength = ' %s/5' % c['conviction'] if isinstance(c.get('conviction'), int) else ''
+        out.append('%s  %s  %s %s%s  %s' % (text(c.get('date')), c.get('speaker') if isinstance(c.get('speaker'), str) and c['speaker'] else 'speaker not identified', text(c.get('direction')),
+                                            text(c.get('symbol') or c.get('asset')), strength, moved))
+        out.append('    %s: %s' % (text(c.get('source')), text(c.get('thesis'))))
+    if not rows:
+        out.append(text(value.get('note')))
+    extra = footer(value, {'calls', 'tally', 'symbol', 'how_to_read'} | ({'note'} if not rows else set()))
+    return '\n'.join(out).rstrip() + ('\n\n' + extra if extra else '')
+
+
+def news(value):
+    """`get_market_news`: a line per headline, newest first."""
+    rows = value.get('headlines')
+    if not isinstance(rows, list):
+        return json.dumps(value, indent=2, ensure_ascii=False)
+    cells = [[text(h.get('published')), text(h.get('publisher')),
+              ' '.join(a for a in h['about'] if isinstance(a, str)) if isinstance(h.get('about'), list) else '',
+              text(h.get('title'))] for h in rows if isinstance(h, dict)]
+    with_about = any(c[2] for c in cells)
+    body = table([c if with_about else c[:2] + c[3:] for c in cells],
+                 ['published', 'publisher', 'about', 'headline'] if with_about else ['published', 'publisher', 'headline'])
+    extra = footer(value, {'headlines', 'how_to_read'})
+    return text(value.get('covers')) + '\n\n' + body + ('\n\n' + extra if extra else '')
+
+
 def _chance(v):
     """An outcome side's price, 0 to 1, as cents and a percentage. Not a number = %s: never 0.""" % NA
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 1:
@@ -717,7 +835,8 @@ def tools(found):
 
 
 VIEWS = {'search_theses': theses, 'get_featured_theses': lambda v: theses(v, with_return=True), 'get_thesis': thesis,
-         'search_markets': markets, 'get_asset': asset, 'get_price_history': price_history, 'get_market_movers': movers, 'get_my_account': account, 'list_my_theses': my_theses, 'get_my_thesis': my_thesis,
+         'search_markets': markets, 'get_asset': asset, 'get_price_history': price_history, 'get_market_movers': movers,
+         'get_memecoins': memecoins, 'get_polymarket_odds': odds, 'get_podcast_calls': calls, 'get_market_news': news, 'get_my_account': account, 'list_my_theses': my_theses, 'get_my_thesis': my_thesis,
          'get_my_portfolio': portfolio, 'get_thesis_guide': guide, 'check_thesis': check, 'save_thesis_draft': check,
          'start_thesis_research': research, 'get_thesis_research': research, 'propose_trade': trade, 'propose_basket': trade, 'get_trade_proposals': trade,
          'place_trade': placed, 'get_trading_status': trading,

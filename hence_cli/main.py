@@ -5,6 +5,10 @@
     hence thesis <id or link>        one thesis in full
     hence markets <words>            what can be traded on Hence, and where
     hence asset <market id|ticker>   research on one asset: price, history, analysts, insiders, earnings, news
+    hence memecoins [rank]           memecoins ranked: gainers, losers, volume, net_buying, holder_growth and more
+    hence odds <words>               what Polymarket prices an event at
+    hence calls [ticker]             trade calls from podcasts and newsletters, newest first or for one asset
+    hence news [crypto|stocks]       the latest market headlines
     hence login | logout | whoami    connect this terminal to your Hence account
     hence login --link               the same with no browser here: a link to open on any device
     hence my theses                  your own theses, private ones included
@@ -101,6 +105,25 @@ def _parser():
     movers.add_argument('--venue', choices=['all', 'hyperliquid', 'builder_venues'], help='hyperliquid: crypto. builder_venues: stocks, indices, commodities')
     movers.add_argument('--min-volume', type=int, dest='min_volume', metavar='USD', help='leave out markets with less 24h volume (left out: 1,000,000)')
     movers.add_argument('--limit', type=int)
+
+    memes = sub.add_parser('memecoins', help='memecoins ranked: rises and falls, volume, net buying, holder growth, open-interest growth', parents=[common])
+    memes.add_argument('rank', nargs='?', choices=['gainers', 'losers', 'volume', 'net_buying', 'net_selling', 'holder_growth', 'open_interest_growth'])
+    memes.add_argument('--venue', choices=['all', 'perps', 'spot'], help='perps: Hyperliquid\'s memecoin perpetuals. spot: memecoins on Robinhood Chain')
+    memes.add_argument('--min-volume', type=int, dest='min_volume', metavar='USD', help='leave out markets with less 24h volume (left out: 25,000)')
+    memes.add_argument('--limit', type=int)
+
+    odds = sub.add_parser('odds', help='what Polymarket prices an event at: each outcome\'s price, bid and ask, volume', parents=[common])
+    odds.add_argument('query', nargs='+', help='words from the event, e.g. fed decision')
+    odds.add_argument('--limit', type=int, help='how many events (left out: 5, at most 8)')
+
+    calls = sub.add_parser('calls', help='trade calls from podcasts and newsletters: who said to buy or sell what, and what it did since', parents=[common])
+    calls.add_argument('symbol', nargs='?', help='a ticker (BTC, NVDA) for the calls on that asset and how they split; left out: the newest calls on anything')
+    calls.add_argument('--tracked', action='store_true', help='only calls Hence has priced since they were made')
+    calls.add_argument('--limit', type=int)
+
+    news = sub.add_parser('news', help='the latest headlines: crypto market-wide, or eight large US technology companies', parents=[common])
+    news.add_argument('market', nargs='?', choices=['crypto', 'stocks'])
+    news.add_argument('--limit', type=int)
 
     my = sub.add_parser('my', help='your own theses (needs hence login)', parents=[common])
     msub = my.add_subparsers(dest='what', metavar='theses|thesis')
@@ -244,6 +267,14 @@ def _arguments(ns):
         return 'get_price_history', some(id=ns.id, interval=ns.interval, days=ns.days)
     if ns.command == 'movers':
         return 'get_market_movers', some(rank=ns.rank, venue=ns.venue, min_volume_usd=ns.min_volume, limit=ns.limit)
+    if ns.command == 'memecoins':
+        return 'get_memecoins', some(rank=ns.rank, venue=ns.venue, min_volume_usd=ns.min_volume, limit=ns.limit)
+    if ns.command == 'odds':
+        return 'get_polymarket_odds', some(query=' '.join(ns.query), limit=ns.limit)
+    if ns.command == 'calls':
+        return 'get_podcast_calls', some(symbol=ns.symbol, tracked_only=ns.tracked, limit=ns.limit)
+    if ns.command == 'news':
+        return 'get_market_news', some(market=ns.market, limit=ns.limit)
     if ns.command == 'whoami':
         return 'get_my_account', {}
     if ns.command == 'my':
