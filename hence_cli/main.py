@@ -91,6 +91,17 @@ def _parser():
     asset.add_argument('--sections', help='comma-separated: quote,history,profile,analysts,insiders,earnings,news,fundamentals,analysis')
     asset.add_argument('--all', action='store_true', help='every section')
 
+    history = sub.add_parser('history', help='one market\'s candles: open, high, low, close and volume at 1h, 4h or 1d', parents=[common])
+    history.add_argument('id', help='a perpetual\'s market id from `hence markets` (perp:xyz:NVDA) or a ticker (NVDA)')
+    history.add_argument('--interval', choices=['1h', '4h', '1d'], help='the length of one candle (left out: 1d)')
+    history.add_argument('--days', type=int, choices=[7, 30, 90, 365], help='how far back. 1h: 7 or 30. 4h: 7, 30 or 90. 1d: 30, 90 or 365')
+
+    movers = sub.add_parser('movers', help='Hence\'s perpetuals ranked: biggest rises or falls, most volume or open interest, dearest funding', parents=[common])
+    movers.add_argument('rank', nargs='?', choices=['gainers', 'losers', 'volume', 'open_interest', 'funding_high', 'funding_low'])
+    movers.add_argument('--venue', choices=['all', 'hyperliquid', 'builder_venues'], help='hyperliquid: crypto. builder_venues: stocks, indices, commodities')
+    movers.add_argument('--min-volume', type=int, dest='min_volume', metavar='USD', help='leave out markets with less 24h volume (left out: 1,000,000)')
+    movers.add_argument('--limit', type=int)
+
     my = sub.add_parser('my', help='your own theses (needs hence login)', parents=[common])
     msub = my.add_subparsers(dest='what', metavar='theses|thesis')
     mine = msub.add_parser('theses', help='your theses, private ones included', parents=[common])
@@ -229,6 +240,10 @@ def _arguments(ns):
         every = ['quote', 'history', 'profile', 'analysts', 'insiders', 'earnings', 'news', 'fundamentals', 'analysis']
         sections = every if ns.all else [s.strip() for s in (ns.sections or '').split(',') if s.strip()]
         return 'get_asset', some(id=ns.id, sections=sections or None)
+    if ns.command == 'history':
+        return 'get_price_history', some(id=ns.id, interval=ns.interval, days=ns.days)
+    if ns.command == 'movers':
+        return 'get_market_movers', some(rank=ns.rank, venue=ns.venue, min_volume_usd=ns.min_volume, limit=ns.limit)
     if ns.command == 'whoami':
         return 'get_my_account', {}
     if ns.command == 'my':

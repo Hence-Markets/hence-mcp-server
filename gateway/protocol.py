@@ -57,7 +57,8 @@ SIGN_IN = -32001
 INSTRUCTIONS = (
     'Hence turns a belief about the world into a researched basket of holdings across perpetuals, spot tokens '
     'and outcome markets, and tracks it. These tools read Hence: public theses (search_theses, get_thesis, '
-    'get_featured_theses) and tradable markets (search_markets). With a connected Hence account they also read '
+    'get_featured_theses), tradable markets (search_markets), research on one asset (get_asset), a market\'s own '
+    'candles (get_price_history) and what is moving (get_market_movers). With a connected Hence account they also read '
     'the person\'s own theses and positions, and can put a thesis YOU wrote into their library as a private draft '
     '(get_thesis_guide, check_thesis, save_thesis_draft). Nothing here creates an account, publishes a thesis, '
     'places a trade or moves money. To act on a thesis or a market, give the person its `url`; they review and '

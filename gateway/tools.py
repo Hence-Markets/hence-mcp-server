@@ -410,6 +410,8 @@ def _solana_offered(up):
 # what each list is called when it could not be read: "spot could not be read" beside Solana spot
 # rows read as a contradiction, when the list that failed was Robinhood Chain's
 _LISTS = {'perp': 'perps', 'spot': 'Robinhood Chain spot', 'solana': 'Solana spot', 'outcome': 'outcome markets'}
+# The app's perp list is one read per venue. When a venue does not answer the app serves the rest, and says so.
+_PERPS_SHORT = 'One or more perp venues did not answer, so their markets are missing from this answer.'
 
 
 def search_markets(args, up):
@@ -420,6 +422,7 @@ def search_markets(args, up):
     base = config.public_base()
     names = _display_names()
     found, failed, as_of = [], {}, None
+    short = False                    # the app read only some of the perp venues, and said so
     asked = []                       # the lists this search actually read, so "every one failed" is judged against those
     if kind in ('all', 'perp'):
         asked.append('perp')
@@ -429,6 +432,7 @@ def search_markets(args, up):
             if not isinstance(rows, dict):
                 raise Unavailable('Hence gave an answer that could not be read')
             as_of = shape.num(data.get('ts'))
+            short = data.get('incomplete') is True
             for coin, row in rows.items():
                 if isinstance(coin, str) and isinstance(row, dict):
                     m = shape.perp_market(coin, row, names, base)
@@ -509,6 +513,8 @@ def search_markets(args, up):
     if failed:
         # one of the two lists did not answer: say so, or a missing market reads as "not listed"
         out['incomplete'] = 'Not all markets were searched: %s could not be read.' % ' and '.join(_LISTS[k] for k in sorted(failed))
+    if short:
+        out['incomplete'] = (out.get('incomplete', '') + ' ' + _PERPS_SHORT + ' A market not shown here may still be listed.').strip()
     if kind == 'all' and not query:
         out['not_listed_here'] = 'Without a query only perps are listed. Search by name, or ask for kind "spot" or "outcome".'
     return out
@@ -553,6 +559,113 @@ def get_asset(args, up):
     out = shape.asset_research(data, config.public_base(), list(sections) if sections else list(DEFAULT_ASSET_SECTIONS))
     if out is None:
         raise ToolError('Hence gave an answer that could not be read. The asset was not read.')
+    return out
+
+
+GET_PRICE_HISTORY = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['id'],
+    'properties': {
+        'id': {'type': 'string', 'maxLength': 80,
+               'description': 'A perpetual\'s market_id from search_markets ("perp:BTC", "perp:xyz:NVDA"), or a plain ticker ("NVDA"), which reads '
+                              'the largest market for it and names that market in the answer.'},
+        'interval': {'type': 'string', 'enum': list(shape.CANDLE_WINDOWS), 'default': '1d',
+                     'description': 'The length of one candle. Left out: 1d.'},
+        'days': {'type': 'integer', 'enum': sorted({d for w in shape.CANDLE_WINDOWS.values() for d in w}),
+                 'description': 'How far back. 1h candles: 7 or 30 (left out: 7). 4h: 7, 30 or 90 (left out: 30). 1d: 30, 90 or 365 (left out: 90). '
+                                'No other combination is served. Ask for the shortest window that answers the question: the longest are over 700 candles.'},
+    },
+}
+
+
+def get_price_history(args, up):
+    _unknown_keys(args, GET_PRICE_HISTORY)
+    asset_id = _string(args, 'id', 80)
+    if not _ASSET_ID.match(asset_id):
+        raise ToolError('`id` is a perpetual\'s market_id from search_markets (perp:xyz:NVDA) or a plain ticker (NVDA).')
+    interval = _choice(args, 'interval', tuple(shape.CANDLE_WINDOWS), '1d')
+    allowed = shape.CANDLE_WINDOWS[interval]
+    days = args.get('days')
+    if days is None:
+        days = shape.CANDLE_DEFAULT_DAYS[interval]
+    elif isinstance(days, bool) or not isinstance(days, int) or days not in allowed:
+        raise ToolError('`days` for %s candles is one of: %s.' % (interval, ', '.join(str(d) for d in allowed)))
+    try:
+        # every part is sent, in one order, so the same question is always the same address (and the same held answer)
+        data = up.get_json('/api/research/history', {'id': asset_id, 'interval': interval, 'days': str(days)}, ttl=60)
+    except NotFound as e:
+        # The app answers "not found" for a market it does not list, and also when it does not serve this read at
+        # all. Those are different things to tell a person. The app says which: its own judgement, made on the
+        # markets it had just read, and not a second guess here from a list that may be older or matched differently.
+        if isinstance(e.said, dict) and e.said.get('listed') is False:
+            raise ToolError('Hence lists no perpetual for "%s", and this read is a market\'s own candles. Find the market with search_markets. '
+                            'A listed company that Hence does not trade has 90 days of daily closes in get_asset.' % asset_id)
+        raise ToolError('This Hence does not serve price history. No candles were read. get_asset has 90 days of daily closes.')
+    except (Unavailable, Expired) as e:
+        if getattr(e, 'status', None) == 400:
+            raise ToolError('Hence does not serve %s candles over %d days for "%s". No candles were read.' % (interval, days, asset_id))
+        raise ToolError('%s. The price history was not read; try again shortly.' % (e if isinstance(e, Unavailable) else 'Hence gave no answer'))
+    out = shape.price_history(data, config.public_base(), interval, days)
+    if out is None:
+        raise ToolError('Hence gave an answer that could not be read. The price history was not read.')
+    return out
+
+
+GET_MARKET_MOVERS = {
+    'type': 'object',
+    'additionalProperties': False,
+    'properties': {
+        'rank': {'type': 'string', 'enum': list(shape.MOVER_RANKS), 'default': 'gainers',
+                 'description': 'What to rank by. gainers and losers: 24h price change. volume: 24h dollar volume. open_interest: dollars of open '
+                                'positions. funding_high: where longs pay the most to hold. funding_low: where shorts pay the most.'},
+        'venue': {'type': 'string', 'enum': list(shape.MOVER_VENUES), 'default': 'all',
+                  'description': '"hyperliquid" is Hyperliquid\'s own book: crypto. "builder_venues" are the venues built on it (trade.xyz, Entropy '
+                                 'and others): stocks, indices, commodities, currencies and pre-IPO valuations.'},
+        'min_volume_usd': {'type': 'integer', 'minimum': 0, 'maximum': 1000000000, 'default': 1000000,
+                           'description': 'Leave out markets with less 24h volume than this, so a thin market\'s jump does not lead the list.'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 25, 'default': 10},
+    },
+}
+
+
+def get_market_movers(args, up):
+    _unknown_keys(args, GET_MARKET_MOVERS)
+    rank = _choice(args, 'rank', tuple(shape.MOVER_RANKS), 'gainers')
+    venue = _choice(args, 'venue', shape.MOVER_VENUES, 'all')
+    floor = _integer(args, 'min_volume_usd', 0, 1000000000, 1000000)
+    limit = _integer(args, 'limit', 1, 25, 10)
+    try:
+        data = up.get_json('/api/screener/hl', ttl=30)
+    except (Unavailable, NotFound, Expired) as e:
+        raise ToolError('Hence\'s markets could not be read (%s). Nothing was ranked; try again shortly.'
+                        % (e if isinstance(e, Unavailable) else 'not available'))
+    rows = data.get('rows') if isinstance(data, dict) else None
+    if not isinstance(rows, dict) or not rows:
+        # an empty list of markets is a read that failed, never "nothing is moving"
+        raise ToolError('Hence gave an answer that could not be read. Nothing was ranked.')
+    markets, ranked, left_out, readable = shape.movers(rows, _display_names(), config.public_base(), rank, venue, floor, limit)
+    if not readable:
+        # rows, and not one of them a market with a price: the list changed shape or was not read. "No market rose"
+        # would be a sentence about the markets, and nothing is known about them.
+        raise ToolError('Hence gave a list of markets that could not be read. Nothing was ranked.')
+    out = {
+        'rank': rank, 'ranked_by': shape.MOVER_RANKS[rank][3], 'venue': venue, 'min_volume_usd': floor,
+        'markets': markets, 'ranked': ranked, 'left_out': left_out,
+        'prices_as_of_unix': shape.num(data.get('ts')),
+        'coverage': 'Perpetuals on Hyperliquid and its builder venues. Spot tokens and outcome markets are not ranked here: their figures '
+                    'come from a snapshot that can be hours old, and would not compare with these.',
+        'how_to_read': shape.MOVERS_HOW_TO_READ,
+        'disclaimer': 'Nothing here is investment advice.',
+    }
+    if not markets:
+        out['note'] = {'gainers': 'No market that met the volume floor rose over the last 24 hours.',
+                       'losers': 'No market that met the volume floor fell over the last 24 hours.',
+                       'funding_high': 'No market that met the volume floor has longs paying funding right now.',
+                       'funding_low': 'No market that met the volume floor has shorts paying funding right now.'}.get(
+                           rank, 'No market met the volume floor.')
+    if data.get('incomplete') is True:
+        out['incomplete'] = _PERPS_SHORT + ' The ranking is of the venues that answered.'
     return out
 
 
@@ -1310,6 +1423,18 @@ TOOLS = [
           'and for a US-listed company Hence does not trade (research only). A null section named in `unavailable` was '
           'not read: say so. Prices are the venue\'s or a reference quote that may be delayed, as each says.',
           GET_ASSET, get_asset),
+    _tool('get_price_history', 'Price history for one market',
+          'One Hence perpetual\'s own candles, with the open, high, low, close and volume of each, at 1h, 4h or 1d. Use it for '
+          'levels, ranges, volatility and anything get_asset\'s 90 daily closes cannot show. The candles are the venue\'s, for the '
+          'market named in the answer. The answer says when the newest candle is still trading, when it is old, and when the '
+          'candles do not span the window asked for. Nothing is filled in: a failed read is an error, never an empty history.',
+          GET_PRICE_HISTORY, get_price_history),
+    _tool('get_market_movers', 'What is moving on Hence',
+          'Hence\'s perpetuals ranked one way: the largest 24h rises or falls, the most volume or open interest, or the most '
+          'expensive funding for longs or for shorts. Crypto on Hyperliquid, and stocks, indices, commodities, currencies and '
+          'pre-IPO valuations on its builder venues. Markets under a volume floor are left out and counted. Read `incomplete` '
+          'when it is there: a venue that did not answer is missing from the ranking.',
+          GET_MARKET_MOVERS, get_market_movers),
     _tool('get_thesis_guide', 'How to write a Hence thesis',
           'Read this before writing a thesis yourself: the method (claim, mechanism, exposures, weights, sources, '
           'checkpoints) and the %s format. Use it when the person has a view of their own or wants a basket shaped '

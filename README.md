@@ -30,6 +30,8 @@ opens the returned link in Hence.
 | `get_featured_theses` | Today's featured selection |
 | `search_markets` | What trades on Hence and where: perpetuals with live price, funding and open interest, Robinhood Chain spot tokens, stocks and tokens on Solana (one row per stock), and outcome (event) markets on Hyperliquid, one row per side |
 | `get_asset` | Research on one asset: its live price on each venue, 90 days of daily prices, and for a listed company its profile, analyst ratings and targets, insider trades, earnings, headlines, fundamentals and Hence's own daily analysis. Also answers for a US-listed company Hence does not trade |
+| `get_price_history` | One perpetual's own candles (open, high, low, close, volume) at 1h, 4h or 1d, over a window from a fixed table |
+| `get_market_movers` | Hence's perpetuals ranked one way: largest 24h rises or falls, most volume or open interest, dearest funding for longs or for shorts |
 | `get_thesis_guide` | How to write a Hence thesis yourself: the method and the `hence-thesis/1` format |
 
 With sign-in switched on there are up to thirteen more, each touching only the connected person's own account.
@@ -122,6 +124,58 @@ plain ticker and returns the sections asked for: `quote`, `history`, `profile`, 
   draws no line.
 
 It needs the app's `ASSET_RESEARCH_ACTIVE=1`; without it the tool answers that nothing was found.
+
+## Market data for an agent's own analysis
+
+An agent that does its own thinking needs Hence's data more than Hence's conclusions. Two
+reads serve that, and neither starts a model or a research run.
+
+`get_price_history` is one perpetual's candles as the venue has them. `get_asset`'s `history`
+is 90 daily closes; this is the open, high, low, close and volume of each candle, by the hour
+as well as by the day.
+
+| `interval` | `days` it can be asked over | Left out |
+|---|---|---|
+| `1h` | 7, 30 | 7 |
+| `4h` | 7, 30, 90 | 30 |
+| `1d` | 30, 90, 365 | 90 |
+
+- It is one read of the app (`GET /api/research/history`), always sent in the same form. No
+  other interval or window is served, so a caller cannot multiply the app's venue reads by
+  varying a number, and no window is longer than the venue returns in one answer.
+- The candles leave by allowlist. One row that does not read as a candle refuses the whole
+  answer. The range, the high and low and the change are worked out here from the rows passed
+  on, so the summary cannot disagree with the candles under it.
+- `last_candle` says whether the newest candle is still trading, just closed, or `not recent`
+  (the venue makes a candle only for a period with a trade in it, so a thin market's newest
+  candle can be hours old and its close is not the current price). `covers_days_asked` is false
+  when the candles start after the window does or stop before now. Either is null when the app
+  did not say.
+- An answer whose interval or window is not the one asked for is refused.
+- A plain ticker reads its largest market and the answer names it (`asset.market_id`). When
+  the app could only read some venues it refuses a ticker, because the largest market it read
+  may not be the ticker's largest.
+- "Not found" is told apart by the app's own answer: a market Hence does not list is one
+  sentence, a Hence that does not serve this read is another.
+- It needs the app's `ASSET_RESEARCH_ACTIVE=1`, like `get_asset`.
+
+`get_market_movers` ranks the perpetuals in the app's own market list (`GET /api/screener/hl`,
+the read `search_markets` already makes): `gainers`, `losers`, `volume`, `open_interest`,
+`funding_high`, `funding_low`, for every venue or for Hyperliquid's own book (crypto) or its
+builder venues (stocks, indices, commodities, currencies, pre-IPO valuations).
+
+- A market whose figure was not read is left out and counted (`left_out.no_figure`), never
+  ranked as zero. The app writes a volume or an open interest it did not read as 0, so a 0
+  there is treated as unread.
+- Markets under `min_volume_usd` (one million dollars of 24h volume unless told otherwise) are
+  left out and counted, so a thin market's jump does not lead the list.
+- `gainers` holds only markets that rose and `losers` only ones that fell. An empty list with
+  a `note` means none did. A market list that could not be read, or in which no row is a
+  market with a price, is an error.
+- When a venue did not answer, the app serves the rest of its list and says so. The ranking
+  and `search_markets` both pass that on as `incomplete`.
+- Spot tokens and outcome markets are not ranked: their figures come from a snapshot that can
+  be hours old and would not compare with a live perp's.
 
 ## Preparing a trade
 
@@ -386,6 +440,8 @@ hence theses featured               # today's featured theses
 hence thesis <id or link>           # one thesis in full
 hence markets nvda                  # what can be traded on Hence, and where
 hence asset perp:xyz:NVDA --all     # research on one asset: price, history, analysts, insiders, earnings, news
+hence history NVDA --interval 4h --days 30   # one market's candles: open, high, low, close, volume
+hence movers losers --venue hyperliquid      # perps ranked: gainers, losers, volume, open_interest, funding_high, funding_low
 hence login                         # connect this terminal to your Hence account
 hence login --link                  # the same with no browser here: a link and a short code to open on any device
 hence whoami

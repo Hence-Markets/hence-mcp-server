@@ -24,7 +24,14 @@ class Unavailable(Exception):
 
 
 class NotFound(Exception):
-    """The app answered, and the answer is that this does not exist or is not public."""
+    """The app answered, and the answer is that this does not exist or is not public. `said` is
+    the app's own answer when it was a JSON object, else None. One caller needs it: a read the
+    app does not serve at all is a bare 404, and "that market is not listed" is a 404 that says
+    so, and the two are different things to tell a person."""
+
+    def __init__(self, what, said=None):
+        super().__init__(what)
+        self.said = said
 
 
 class Expired(Exception):
@@ -87,7 +94,11 @@ class Upstream:
         except Exception as e:  # transport: DNS, refused, timeout, TLS
             raise Unavailable('Hence could not be reached (%s)' % e.__class__.__name__)
         if status == 404:
-            raise NotFound(path)
+            try:
+                said = json.loads(raw.decode('utf-8'))
+            except Exception:
+                said = None
+            raise NotFound(path, said if isinstance(said, dict) else None)
         if status == 409:
             raise Expired(path)
         if status != 200:
