@@ -123,6 +123,17 @@ def wallets_active():
     return trading_active() and _env('HENCE_MCP_WALLETS', '0') == '1'
 
 
+def wallets_run_by_hence():
+    """Whether a chat agent is offered a wallet that Hence runs for it: the second kind of agent wallet.
+    The agent holds no key; Hence's server signs for the wallet inside rules its wallet provider
+    enforces (approve Hence's trading key and fee, set the account mode, send money only to the
+    person's own wallets on Hence). With nothing for the agent to sign, its tools can be LISTED
+    (tools.OWN_WALLET_TOOLS). Strictly '1', and only on top of agent wallets (HENCE_MCP_WALLETS=1),
+    so it never opens more than that switch already does; it must match the app's own switch for
+    these wallets. Off, everything lists and answers as before."""
+    return wallets_active() and _env('HENCE_MCP_WALLETS_RUN_BY_HENCE', '0') == '1'
+
+
 def resource():
     """This server's own canonical address. A person's credential is issued for exactly this
     address, and a credential issued for any other is refused."""

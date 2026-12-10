@@ -71,6 +71,9 @@ INSTRUCTIONS = (
 NO_TRADING = 'Nothing here creates an account, publishes a thesis, places a trade or moves money.'
 WITH_TRADING = ('Nothing here creates an account or publishes a thesis. The one thing that places a trade is place_trade, for a person '
                 'who turned on agent trading in Hence, within the limits they set there; check get_trading_status first.')
+# Said only while config.wallets_run_by_hence(): with it, "nothing moves money" would no longer be the whole story
+WITH_OWN_WALLET = ('This agent can also have a wallet Hence runs for it (get_own_wallet): create_own_wallet makes one, and '
+                   'send_from_own_wallet moves money out of it, only to the person\'s own wallets on Hence.')
 
 
 # How a person connects their account, per client (2026-11-16). The clients do not all start the sign-in
@@ -99,6 +102,8 @@ def instructions():
     connects in each client (SIGN_IN_HELP); under sign-in first, that nothing here runs signed
     out (SIGN_IN_FIRST_HELP: "public theses need no sign-in" would be false)."""
     out = INSTRUCTIONS.replace(NO_TRADING, WITH_TRADING) if config.trading_active() else INSTRUCTIONS
+    if config.wallets_run_by_hence():
+        out = out.replace(WITH_TRADING, WITH_TRADING + ' ' + WITH_OWN_WALLET)
     if config.sign_in_first():
         return out + ' ' + SIGN_IN_FIRST_HELP
     return out + ' ' + SIGN_IN_HELP if config.accounts_active() else out

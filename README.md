@@ -59,6 +59,10 @@ None publishes on the agent's say-so, and only `place_trade` places an order.
 | `get_trade_proposals` | Where a prepared trade stands: waiting, opened, placed (and whether the venue's record confirms the fill), dismissed, expired or withdrawn. Offered only with `HENCE_MCP_TRADES=1` | `trades:propose` |
 | `get_trading_status` | Whether the person has turned on agent trading for this connection, the limits they set (per order, per day, leverage, slippage, until when), how much of today's limit is used and left, and the agent's recent orders with what filled. Offered only with `HENCE_MCP_TRADING=1` | `trades:place` |
 | `place_trade` | Places a REAL Hyperliquid perpetual order with the person's money, at once: a market, a side, a size in dollars, optionally a leverage, or a close of their position. Hence checks it against their limits and answers what the venue did. Offered only with `HENCE_MCP_TRADING=1` | `trades:place` |
+| `get_own_wallet` | The wallet Hence runs for this agent, if it has one: its address, what it holds and can send back, positions, account mode, whether trading is on and within what limits, the person's wallets money can go back to, and the last steps Hence took. Offered only with `HENCE_MCP_WALLETS_RUN_BY_HENCE=1` | `trades:place` |
+| `create_own_wallet` | Makes that wallet. Asked again, it is the same wallet. Offered only with `HENCE_MCP_WALLETS_RUN_BY_HENCE=1` | `trades:place` |
+| `set_own_wallet_trading` | Turns its trading on within limits, or off. Hence's server takes each step itself and answers them one by one. Offered only with `HENCE_MCP_WALLETS_RUN_BY_HENCE=1` | `trades:place` |
+| `send_from_own_wallet` | Sends US dollars from it to one of the person's own wallets on Hence, and nowhere else. Cannot be undone. Offered only with `HENCE_MCP_WALLETS_RUN_BY_HENCE=1` | `trades:place` |
 
 Few tools on purpose. A caller pays for every tool description on every turn; the whole list
 is about a thousand tokens.
@@ -370,6 +374,60 @@ Agent trading places orders on the person's own account. An agent wallet is the 
 Hyperliquid account the agent trades instead, holding only what the person sent to it. The most
 it can lose is what is in it, whatever its limits say and whatever it is talked into.
 
+### Two kinds of agent wallet
+
+- **A wallet Hence runs.** The agent holds no key. Hence's server signs for the wallet, inside
+  rules its wallet provider enforces: it can approve Hence's trading key and fee, switch the
+  account to Hyperliquid's unified mode, and send money only to the person's own wallets on
+  Hence. There is nothing for the agent to sign, so a chat agent can use it: its four tools are
+  listed (`get_own_wallet`, `create_own_wallet`, `set_own_wallet_trading`,
+  `send_from_own_wallet`). The person can also bring it home from Hence at any time.
+- **A key-file wallet.** Owned by a key the `hence` command makes and keeps on the agent's
+  machine, and by nothing else: its key file is the only thing that can move its money. Only
+  the command line can use it. The rest of this section, after the next one, is about this kind.
+
+`hence wallet create` makes a wallet Hence runs when the Hence it talks to offers them and this
+terminal holds no key file with a wallet in it; otherwise it makes a key-file wallet, as before.
+A terminal that already holds a key keeps using that wallet exactly as before. `hence wallet`,
+`hence wallet trade`, `hence wallet trade --off` and `hence wallet send` work for both kinds.
+
+A terminal with no key file therefore asks Hence which kind it has before every `hence wallet`
+command, including the plain `hence wallet`: it needs the network and a sign-in where it used to
+answer "no wallet" from the missing file alone. An agent has one wallet, of one kind: Hence
+refuses to make a key-file wallet for an agent it already runs a wallet for, and the reverse.
+
+A wallet Hence made and could not confirm (that it signs what it should and refuses everything
+else) is never used and never has an address. It reads as "not used", with Hence's reason, and
+`hence wallet create` puts the same wallet to the same check again.
+
+### A wallet Hence runs
+
+Every call reaches the same paths as a key-file wallet's, without a public key: that is how the
+app knows it is the wallet it runs for this connection. Nothing comes back to be signed, and an
+answer that carries a request to sign is refused whole. What comes back instead is what Hence's
+server did, step by step (approve the trading key, approve the fee, set the account mode, move
+money between Hyperliquid's sides, send), each `done`, `refused` or `unknown`.
+
+- **`unknown` means the answer was lost: not known whether it happened.** It is never shown as
+  done, and never as failed. Read the wallet before asking again.
+- **Money goes in** only when the person sends it (`how_to_fund` says how). It holds only what
+  they sent.
+- **Trading it** is `place_trade` as before, once `set_own_wallet_trading` has turned it on
+  within limits the person agreed to; Hence refuses any order outside them.
+- **Money comes out** with `send_from_own_wallet` (`hence wallet send 25`, or `all`), only to the
+  person's own wallets on Hence, named by their short tags in `home`. It happens at once and
+  cannot be undone, and asking twice sends twice. The person can stop the agent's trading, and
+  bring the money home themselves, from Hence.
+- **A null figure was not read**, and is never shown as zero.
+- **A keyless answer without `kind: hence`** means that Hence does not run wallets for agents
+  yet. That is said plainly, and the command line then makes a key-file wallet. A keyless read
+  that fails is a failure: nothing is made in its place.
+
+These tools are listed only with `HENCE_MCP_WALLETS_RUN_BY_HENCE=1` (on top of
+`HENCE_MCP_WALLETS=1`), and take the permission agent trading takes (`trades:place`).
+
+### A key-file wallet
+
 **Who holds what.** The wallet is owned by one key and by nothing else: a key the `hence`
 command makes and keeps on the agent's machine. Hence does not hold it, and the person is not
 an owner either: a wallet with a person among its owners is listed as one of that person's own
@@ -559,7 +617,7 @@ hence trade limits                  # whether agent trading is on, its limits, a
 hence trade place perp:BTC long 200 --leverage 3   # place a REAL order now (agent trading; asks first; --id to retry)
 hence trade close perp:BTC [100]    # reduce a position, or close all of it (agent trading; asks first)
 hence wallet                        # this agent's own wallet: address, balance, whether it trades
-hence wallet create                 # make one: an account only this agent trades, holding only what is sent to it
+hence wallet create                 # make one: an account only this agent trades, holding only what is sent to it (one Hence runs, where offered)
 hence wallet trade --max-order 50 --daily 200   # turn its trading on within limits you choose (--off turns it off)
 hence wallet send 25                # send money from it back to your own Hence wallet (shows the address, then asks)
 hence tools                         # everything the server offers right now
@@ -750,6 +808,7 @@ docker build -t hence-mcp-server . && docker run --rm -p 127.0.0.1:4340:4340 -e 
 | `HENCE_MCP_TRADES` | `0` | Strictly `1` offers `propose_trade`, `propose_basket` and `get_trade_proposals`. Needs sign-in on, and the app's `AGENT_TRADES_ACTIVE=1` |
 | `HENCE_MCP_TRADING` | `0` | Strictly `1` offers `get_trading_status` and `place_trade` (agent trading: real orders within the person's limits) and asks for `trades:place` at sign-in. Needs sign-in on, and the app's agent trading switch on |
 | `HENCE_MCP_WALLETS` | `0` | Strictly `1` answers the five agent wallet tools behind `hence wallet` (never listed). Needs `HENCE_MCP_TRADING=1`, and the app's agent wallet switch on |
+| `HENCE_MCP_WALLETS_RUN_BY_HENCE` | `0` | Strictly `1` lists the four tools of a wallet Hence runs for the agent (`get_own_wallet`, `create_own_wallet`, `set_own_wallet_trading`, `send_from_own_wallet`), for chat agents too. Needs `HENCE_MCP_WALLETS=1`, and the app's own switch for these wallets on. Off, everything lists and answers as before |
 | `HENCE_MCP_RESOURCE` | `https://mcp.hence.markets/mcp` | This server's own address. A credential is issued for exactly this address |
 | `HENCE_AUTH_ISSUER` | `https://app.hence.markets` | Who signs people in |
 

@@ -1622,14 +1622,104 @@ def sign_agent_wallet_request(args, up, account):
                           'agent wallet')
 
 
-def _tool(name, title, description, schema, handler, scope=None, writes=False, unread=None, destructive=False):
+# ── a wallet Hence runs for the agent ────────────────────────────────────────────────────────
+# The second kind of agent wallet (config.wallets_run_by_hence). The agent holds no key: Hence's
+# server signs for the wallet, inside rules its wallet provider enforces, so every call here goes
+# to the same paths as above WITHOUT a public_key (the app's word for "the wallet Hence runs for
+# this connection") and nothing comes back to be signed. That is what lets these be listed for a
+# chat. A body without public_key is built here, field by field, so no argument can add one.
+
+OWN_WALLET = {'type': 'object', 'additionalProperties': False, 'properties': {}}
+OWN_WALLET_TRADING = {
+    'type': 'object', 'additionalProperties': False,
+    'properties': {
+        'on': {'type': 'boolean', 'description': 'False turns the wallet\'s trading off. Default true.'},
+        'limits': dict(WALLET_TRADING['properties']['limits'], description='Required to turn trading on: limits the person agreed to. Hence '
+                                                                           'refuses values outside its own bounds and says which.'),
+    },
+}
+OWN_WALLET_SEND = {
+    'type': 'object', 'additionalProperties': False,
+    # amount_usd or all: said below and checked by the handler, not with a combinator (some hosts refuse anyOf)
+    'properties': {
+        'amount_usd': {'type': 'number', 'exclusiveMinimum': 0, 'description': 'US dollars to send to the person, to the cent. Or use `all`.'},
+        'all': {'type': 'boolean', 'description': 'True sends everything the wallet can send right now (`can_send_usd`), instead of `amount_usd`.'},
+        'to': {'type': 'string', 'maxLength': 11, 'pattern': '^0x[0-9a-fA-F]{4}-[0-9a-fA-F]{4}$',
+               'description': 'Which of the person\'s wallets on Hence, by its short tag in `home` (0x12ab-cd34). Left out when they have one.'},
+    },
+}
+# What a keyless answer means when this Hence does not run wallets for agents: the app's switch is off and
+# it answered as it does to a request with no key. Said as a fact, and the command line reads it as one.
+NOT_RUN_HERE = 'This Hence does not run wallets for agents yet. Nothing was done.'
+_TAG_RE = re.compile(r'^0x[0-9a-fA-F]{4}-[0-9a-fA-F]{4}$')
+
+
+def _own_wallet_call(account, op, body, read):
+    """One keyless wallet operation, read by `read`. `body` never holds public_key: that field would pick the
+    other kind of wallet."""
+    if 'public_key' in body:
+        raise ValueError('a keyless wallet call carries no public_key')
+    data = account.wallet(op, body)                # a refusal is the app's own sentence, passed on as it is
+    out = read(data)
+    if out is None:
+        raise appauth.Unavailable('Hence gave an answer that could not be read (own wallet)')
+    return out
+
+
+def _wallet_as_it_stands(data):
+    # no `kind: hence`: this app does not run wallets for agents (what it answered is its answer to a missing key)
+    if isinstance(data, dict) and data.get('kind') != 'hence':
+        raise ToolError(NOT_RUN_HERE)
+    return shape.own_wallet(data)
+
+
+def get_own_wallet(args, up, account):
+    _unknown_keys(args, OWN_WALLET)
+    return _own_wallet_call(account, 'read', {}, _wallet_as_it_stands)
+
+
+def create_own_wallet(args, up, account):
+    _unknown_keys(args, OWN_WALLET)
+    return _own_wallet_call(account, 'create', {}, _wallet_as_it_stands)
+
+
+def set_own_wallet_trading(args, up, account):
+    _unknown_keys(args, OWN_WALLET_TRADING)
+    if not _boolean(args, 'on', True):
+        if args.get('limits') is not None:
+            raise ToolError('`limits` goes with turning trading on. Leave it out with `on` false.')
+        return _own_wallet_call(account, 'trading-off', {}, shape.wallet_trading_off)
+    limits = args.get('limits')
+    if not isinstance(limits, dict) or any(k not in _LIMIT_KEYS for k in limits):
+        raise ToolError('`limits` is required to turn trading on: an object with %s, as the person agreed them.' % ', '.join(_LIMIT_KEYS))
+    return _own_wallet_call(account, 'trading', {'limits': limits}, shape.own_wallet_steps)
+
+
+def send_from_own_wallet(args, up, account):
+    _unknown_keys(args, OWN_WALLET_SEND)
+    everything, amount = _boolean(args, 'all', False), args.get('amount_usd')
+    if everything == (amount is not None):
+        raise ToolError('Say how much: `amount_usd` (US dollars above 0) or `all` true, not both.')
+    if amount is not None and shape._positive(amount) is None:
+        raise ToolError('`amount_usd` must be a number of US dollars above 0.')
+    body = {'amount': 'all' if everything else amount}
+    to = args.get('to')
+    if to is not None:
+        if not isinstance(to, str) or not _TAG_RE.fullmatch(to):
+            raise ToolError('`to` is one of the person\'s wallets on Hence, by its short tag in `home` (0x12ab-cd34).')
+        body['to'] = to.lower()
+    return _own_wallet_call(account, 'send', body, lambda d: shape.own_wallet_steps(d, sending=True))
+
+
+def _tool(name, title, description, schema, handler, scope=None, writes=False, unread=None, destructive=False, idempotent=True):
     tool = {
         'name': name, 'title': title, 'description': description, 'inputSchema': schema,
         # writes: this tool changes something for the person (hosts ask before running it).
         # Saving the same thesis twice updates one draft, so it is idempotent; nothing is deleted.
         # destructive: what it does cannot be undone (a filled order); a host that asks before such a call asks here.
+        # idempotent: asking twice does what asking once does. Not so for a send, which has no id to reach the same one by.
         'annotations': {'title': title, 'readOnlyHint': not writes, 'destructiveHint': destructive,
-                        'idempotentHint': True, 'openWorldHint': True},
+                        'idempotentHint': idempotent, 'openWorldHint': True},
         'handler': handler,
     }
     if scope:
@@ -1873,6 +1963,42 @@ WALLET_TOOLS = [
           unread='Hence did not confirm that. Read the wallet (`hence wallet`) to see whether it happened before sending it again.'),
 ]
 
+# Listed only while config.wallets_run_by_hence(): the wallet Hence runs for this agent. Unlike the
+# tools above, nothing here needs a key or a signature from the agent, so a chat can use them. The
+# same permission as agent trading (trades:place). Two of them move or can move money: turning
+# trading on lets Hence place this agent's orders from the wallet, and a send cannot be undone.
+_OWN = ('Hence runs this wallet for this agent and you hold no key for it. It holds only what the person sent to it; money leaves it only '
+        'towards the person\'s own wallets on Hence, and the person can bring it home from Hence at any time.')
+OWN_WALLET_TOOLS = [
+    _tool('get_own_wallet', 'The wallet Hence runs for this agent',
+          'The wallet Hence runs for this agent, if it has one: a Hyperliquid account you trade instead of the person\'s own account. ' + _OWN +
+          ' Returns its address, what it holds and can send back (`can_send_usd`), its positions, its account mode, whether trading is on and '
+          'within what limits, the person\'s wallets money can go back to (`home`, by short tag), and the last steps Hence took for it. A null '
+          'figure was not read: it is not zero. A step marked "unknown" may or may not have happened: never say it was done.',
+          OWN_WALLET, get_own_wallet, scope='trades:place', unread='The wallet was not read.'),
+    _tool('create_own_wallet', 'Make the wallet Hence runs for this agent',
+          'Makes a wallet Hence runs for this agent: a Hyperliquid account only you trade, holding nothing until the person sends money to it. '
+          + _OWN + ' Make one only when the person asked for a separate wallet for you. Asked again, it is the same wallet, never a second one.',
+          OWN_WALLET, create_own_wallet, scope='trades:place', writes=True,
+          unread='Hence did not confirm the wallet. Asking again reaches the same wallet, never a second one.'),
+    _tool('set_own_wallet_trading', 'Turn trading on or off for the wallet Hence runs',
+          'Turns trading on for the wallet Hence runs for this agent, within `limits`, or off (`on` false). On: Hence\'s server approves its '
+          'trading key and its fee for the wallet and sets the account up itself; there is nothing for you to sign. From then on place_trade '
+          'places your orders from this wallet, and Hence refuses any order outside the limits. Turn it on only with limits the person agreed '
+          'to in this conversation. Report every step as returned: "done" happened, "refused" did not, and "unknown" is not known to have '
+          'happened, never done. The person can stop it in Hence at any time.',
+          OWN_WALLET_TRADING, set_own_wallet_trading, scope='trades:place', writes=True,
+          unread='Hence did not confirm that. Not known whether trading was turned on or off: read the wallet before asking again.'),
+    _tool('send_from_own_wallet', 'Send money from the wallet Hence runs back to the person',
+          'Sends US dollars from the wallet Hence runs for this agent to one of the PERSON\'S own wallets on Hence, and nowhere else: Hence '
+          'refuses any other destination. It happens at once and cannot be undone, so only when the person asked for it in this '
+          'conversation. Give `amount_usd`, or `all` for everything that can be sent; `to` picks one of their wallets by its tag in `home`. '
+          'Say what happened exactly as returned: a step marked "unknown" is not known to have happened, never sent and never failed. The '
+          'person can also bring the money home themselves, from Hence, at any time.',
+          OWN_WALLET_SEND, send_from_own_wallet, scope='trades:place', writes=True, destructive=True, idempotent=False,
+          unread='Hence did not confirm that. Not known whether it was sent: read the wallet before asking again.'),
+]
+
 # Said in propose_trade's description only while place_trade is offered: a description that names
 # a tool the server does not offer sends a model to call it and be told it does not exist.
 PLACE_DIRECTLY = ' If the person has turned on agent trading in Hence and wants a perpetual order done now, place_trade places it directly.'
@@ -1887,7 +2013,8 @@ def _trade_tools():
 def listed():
     """The tools this server offers right now, in a stable order."""
     return (TOOLS + (ACCOUNT_TOOLS if config.accounts_active() else []) + (RESEARCH_TOOLS if config.research_active() else [])
-            + (_trade_tools() if config.trades_active() else []) + (TRADING_TOOLS if config.trading_active() else []))
+            + (_trade_tools() if config.trades_active() else []) + (TRADING_TOOLS if config.trading_active() else [])
+            + (OWN_WALLET_TOOLS if config.wallets_run_by_hence() else []))
 
 
 def find(name):

@@ -829,6 +829,90 @@ def wallet_result(value):
     return '\n'.join(out) + ('\n\n' + extra if extra else '')
 
 
+UNKNOWN_STEP = '    Not known whether it happened: its answer was lost. `hence wallet` shows where the wallet stands.'
+
+
+def _step(s):
+    """One step Hence's server took for a wallet it runs. "unknown" is never printed as done, or as failed."""
+    line = '  [%s] %s' % (text(s.get('status')), text(s.get('what')))
+    if s.get('status') == 'unknown':
+        line += '\n' + UNKNOWN_STEP
+    for key in ('problem', 'what_now'):
+        if isinstance(s.get(key), str) and s[key]:
+            line += '\n    ' + s[key]
+    return line
+
+
+def own_wallet(value):
+    """`get_own_wallet` / `create_own_wallet`: the wallet Hence runs for this agent. A figure that was not read is n/a."""
+    if value.get('status') != 'ready':
+        failed = value.get('problem') if value.get('status') == 'creating' and isinstance(value.get('problem'), str) and value['problem'] else None
+        out = ['Agent wallet: none. `hence wallet create` makes one: a Hyperliquid account Hence runs for this agent, holding only what '
+               'you send to it.' if value.get('status') == 'none' else
+               # made and not confirmed is said as that, in Hence's own words: never as "still being made"
+               'Agent wallet: not used. %s' % failed if failed else
+               'Agent wallet: Hence is still making it. Run `hence wallet` again in a moment.']
+    else:
+        out = ['Agent wallet %s  (Hence runs it: this terminal holds no key for it)' % text(value.get('address')),
+               '  holds %s, of which %s can be sent back' % (_exact(value.get('balance_usd')), _exact(value.get('can_send_usd'))),
+               '  account mode: %s' % (text(value['account_mode']) if isinstance(value.get('account_mode'), str) else NA + ' (not read)')]
+        state = value.get('trading')
+        out.append('  trading: %s%s' % ({'off': 'off', 'elsewhere': "off here (this agent trades the person's own account)"}.get(state, text(state)),
+                                        '  (STOPPED by the person in Hence: only they can allow it again)' if value.get('stopped_by_person') is True else ''))
+        limits = value.get('limits') if isinstance(value.get('limits'), dict) else None
+        if limits:
+            lev = limits.get('max_leverage')
+            out.append('  limits: %s per order, %s per day, leverage up to %s, slippage up to %s, until %s' % (
+                _exact(limits.get('max_order_usd')), _exact(limits.get('daily_usd')), ('%sx' % lev) if isinstance(lev, int) and not isinstance(lev, bool) else NA,
+                pct(limits.get('max_slippage_pct'), signed=False), text(limits.get('expires_at'))))
+        positions = value.get('positions')
+        if positions is None:
+            out.append('\nPositions: %s (not read)' % NA)
+        elif positions:
+            rows = [[text(p.get('market_id')), text(p.get('side')), _units(p.get('size')), price(p.get('entry_price')), _exact(p.get('value_usd')),
+                     _exact(p.get('unrealized_pnl_usd'))] for p in positions if isinstance(p, dict)]
+            out.append('\nPositions\n' + table(rows, ['market', 'side', 'size', 'entry', 'value', 'unrealized']))
+            more = value.get('more_positions')
+            if isinstance(more, int) and not isinstance(more, bool) and more > 0:
+                out.append('  and %d more that are not shown here' % more)
+        else:
+            out.append('\nNo open positions.')
+        recent = [s for s in value.get('recent') or [] if isinstance(s, dict)]
+        if recent:
+            out.append('\nLast steps Hence took\n' + '\n'.join(_step(s) for s in recent))
+    home = [t for t in value.get('home') or [] if isinstance(t, str)]
+    if home:
+        out.append('\nMoney from it goes only to your wallets on Hence: %s' % ', '.join(home))
+    for key, label in (('how_to_fund', 'Adding money'), ('how_to_send', 'Taking money out')):
+        if isinstance(value.get(key), str) and value[key]:
+            out.append('\n%s: %s' % (label, value[key]))
+    extra = footer(value, {'kind', 'status', 'address', 'balance_usd', 'can_send_usd', 'account_mode', 'positions', 'more_positions', 'trading',
+                           'stopped_by_person', 'limits', 'home', 'how_to', 'how_to_fund', 'how_to_send', 'recent', 'problem', 'next'})
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
+def own_wallet_steps(value):
+    """`set_own_wallet_trading` / `send_from_own_wallet`: what Hence's server did, step by step, or why it did nothing.
+    (Turning trading off answers `stopped`.) Nothing here was signed by this terminal."""
+    if isinstance(value.get('stopped'), bool):
+        return 'Trading is off for this wallet.' if value['stopped'] else 'Trading was not on for this wallet. Nothing changed.'
+    out = []
+    problems = [p for p in value.get('problems') or [] if isinstance(p, dict)]
+    steps = [s for s in value.get('steps') or [] if isinstance(s, dict)]
+    if problems:
+        out.append('%d problem%s.%s' % (len(problems), '' if len(problems) == 1 else 's', '' if steps else ' Nothing was done.'))
+        out += ['  %s%s' % ((p.get('field') + ': ') if p.get('field') else '', text(p.get('problem'))) for p in problems]
+    if steps:
+        out.append('What Hence did:')
+        out += [_step(s) for s in steps]
+    if isinstance(value.get('trading'), str):
+        out.append('  trading for this wallet: %s' % value['trading'])
+    if isinstance(value.get('note'), str) and value['note']:
+        out.append('  ' + value['note'])
+    extra = footer(value, {'ok', 'problems', 'steps', 'trading', 'sent_usd', 'note', 'next'})
+    return '\n'.join(out) + ('\n\n' + extra if extra else '')
+
+
 def tools(found):
     rows = [[t.get('name', ''), (t.get('title') or '')] for t in found if isinstance(t, dict)]
     return table(rows, ['tool', 'what it does'])
@@ -841,7 +925,9 @@ VIEWS = {'search_theses': theses, 'get_featured_theses': lambda v: theses(v, wit
          'start_thesis_research': research, 'get_thesis_research': research, 'propose_trade': trade, 'propose_basket': trade, 'get_trade_proposals': trade,
          'place_trade': placed, 'get_trading_status': trading,
          'get_agent_wallet': wallet, 'create_agent_wallet': wallet, 'set_agent_wallet_trading': wallet_requests,
-         'send_from_agent_wallet': wallet_requests, 'sign_agent_wallet_request': wallet_result}
+         'send_from_agent_wallet': wallet_requests, 'sign_agent_wallet_request': wallet_result,
+         'get_own_wallet': own_wallet, 'create_own_wallet': own_wallet, 'set_own_wallet_trading': own_wallet_steps,
+         'send_from_own_wallet': own_wallet_steps}
 
 
 def show(tool, value, as_json=False):
